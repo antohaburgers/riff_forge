@@ -1,0 +1,23 @@
+{
+  "name": "riff-forge",
+  "version": "1.0.0",
+  "description": "",
+  "scripts": {
+    "build": "tsc --noEmit && vite build --base=./ && node cache.mjs",
+    "dev": "vite"
+  },
+  "keywords": [],
+  "author": "",
+  "type": "module",
+  "dependencies": {
+    "fflate": "^0.8.4",
+    "idb-keyval": "^6.3.0",
+    "lucide": "^1.93.0",
+    "midi-file": "^1.2.4",
+    "prettier": "^3.10.3",
+    "spessasynth_core": "^4.4.16",
+    "spessasynth_lib": "^4.4.13",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.8"
+  }
+}

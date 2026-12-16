@@ -1,0 +1,732 @@
+import type { Syllable } from "./types";
+export const tracks = [
+  "Rhythm Guitar",
+  "Guitar II",
+  "Bass",
+  "Drums",
+  "Synth",
+  "Lead",
+  "Vocals",
+  "Backing Vocals",
+  "FX",
+];
+export const colors = [
+  "#5fe5ac",
+  "#39b88e",
+  "#e3ad69",
+  "#83a9f6",
+  "#b79bec",
+  "#f08285",
+  "#59cee0",
+  "#84a4bb",
+  "#a0af8c",
+];
+export const keys = "C C♯ D E♭ E F F♯ G A♭ A B♭ B".split(" ");
+export const scales = {
+  Major: "024579b",
+  Minor: "023578a",
+  "Harmonic Minor": "023578b",
+  "Melodic Minor": "023579b",
+  Dorian: "023579a",
+  Phrygian: "013578a",
+  "Phrygian Dominant": "014578a",
+  Lydian: "024679b",
+  Mixolydian: "024579a",
+  Locrian: "013568a",
+  Pentatonic: "0357a",
+  Blues: "03567a",
+  "Hungarian Minor": "023678b",
+  Chromatic: "0123456789ab",
+};
+export const meters = "4/4 3/4 5/4 7/4 5/8 6/8 7/8 9/8 11/8 13/8".split(" ");
+export const parts =
+  "Intro Verse Pre-Chorus Chorus Bridge Breakdown Solo Interlude Outro Custom".split(
+    " ",
+  );
+export const tunings = {
+  "Standard E": 40,
+  "Drop D": 38,
+  "Drop C": 36,
+  "Drop B": 35,
+  "7 • A": 33,
+  "8 • F♯": 30,
+};
+export const voices = [
+  "Clean Male",
+  "Clean Female",
+  "Baritone",
+  "Bass",
+  "Power Metal",
+  "Viking Choir",
+  "Demon",
+  "Robotic",
+  "Growl",
+  "Scream",
+];
+export const modes = [
+  [
+    "Auto",
+    "Gallop",
+    "Tremolo",
+    "Syncopated",
+    "Breakdown",
+    "Arpeggio",
+    "Triplets",
+    "Pedal",
+    "Polyrhythm",
+  ],
+  [
+    "Double Track",
+    "Unison",
+    "Third",
+    "Fourth",
+    "Fifth",
+    "Octave",
+    "Counterpoint",
+    "Melody",
+    "Clean",
+  ],
+  ["Follow", "Roots", "Kick", "Melody", "Progressive", "Runs", "Funk"],
+  [
+    "Metal",
+    "Double Kick",
+    "Blast",
+    "Half-time",
+    "Thrash",
+    "Progressive",
+    "Breakdown",
+    "Polyrhythm",
+    "Jazz Fusion",
+    "Ambient",
+  ],
+  [
+    "Pad",
+    "Orchestra",
+    "Chords",
+    "Arpeggio",
+    "Organ",
+    "Sequence",
+    "Counterpoint",
+    "Folk",
+    "Choir",
+    "Piano",
+  ],
+  ["Theme", "Shred", "Legato", "Fusion", "Arpeggio"],
+  [
+    "Guitars",
+    "Melodic",
+    "Epic",
+    "Progressive",
+    "Independent",
+    "Recitative",
+    "Choir",
+  ],
+  ["Third", "Fifth", "Octave", "Response"],
+  [
+    "Impact",
+    "Industrial",
+    "Atmosphere",
+    "Drone",
+    "Reverse",
+    "Riser",
+    "Sub",
+    "Epic",
+    "Noise",
+  ],
+];
+// groove, kit, keys, density, melodic bias, displaced accent cycle, odd meter
+export const styles = {
+  "Heavy Metal": [1, 0, 4, 0.72, 0.44, 4, 0],
+  "Progressive Metal": [8, 5, 3, 0.72, 0.65, 5, 6],
+  "Thrash Metal": [1, 4, 2, 0.92, 0.21, 4, 0],
+  "Groove Metal": [3, 3, 4, 0.58, 0.25, 6, 0],
+  "Death Metal": [2, 1, 1, 0.96, 0.24, 3, 0],
+  "Melodic Death Metal": [2, 1, 3, 0.85, 0.82, 4, 0],
+  "Black Metal": [2, 2, 8, 1, 0.65, 4, 0],
+  Djent: [3, 7, 0, 0.62, 0.18, 7, 0],
+  "Doom Metal": [4, 3, 4, 0.4, 0.32, 8, 0],
+  "Power Metal": [1, 1, 1, 0.91, 0.86, 4, 0],
+  "Symphonic Metal": [6, 1, 1, 0.78, 0.7, 6, 0],
+  "Folk Metal": [6, 0, 7, 0.82, 0.89, 6, 0],
+  "Industrial Metal": [7, 3, 5, 0.79, 0.27, 4, 0],
+  "Technical Metal": [8, 7, 6, 0.86, 0.54, 7, 8],
+  "Progressive Rock": [5, 8, 9, 0.62, 0.85, 5, 2],
+  Experimental: [8, 5, 6, 0.56, 0.71, 9, 9],
+};
+export type Note = {
+  t: number;
+  d: number;
+  n: number;
+  v: number;
+  a: string;
+  i: number;
+  syl?: Syllable;
+};
+export const bar = (m: string) => {
+  let [a, b] = m.split("/").map(Number);
+  return (a * 1920) / b;
+};
+export const ticks = (s: Section) => s.bars * bar(s.meter);
+export const sec = (s: Section) => 60 / 480 / s.bpm;
+export const duration = (s: Section) => ticks(s) * sec(s);
+export function rand(seed: number) {
+  return () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+}
+export const clamp = (n: number, l = 0, h = 1) => Math.max(l, Math.min(n, h));
+export const knobs = [
+  "Сложность",
+  "Агрессия",
+  "Мелодичность",
+  "Скорость",
+  "Плотность",
+  "Паузы",
+  "Повтор",
+  "Синкопы",
+  "Аккорды",
+  "Диапазон",
+  "Humanize",
+  "Независимость",
+];
+export function section(style = "Folk Metal", seed = 42, kind = "Verse") {
+  let [, kit, k] = styles[style];
+  return {
+    kind,
+    style,
+    blend: "",
+    seed,
+    bars: 4,
+    bpm: 154,
+    meter: "4/4",
+    key: 2,
+    scale: "Minor",
+    tuning: "Drop D",
+    energy: 78,
+    lyrics: "",
+    lang: "RU",
+    voice: 0,
+    backVoice: 1,
+    pitch: 0,
+    vibrato: 28,
+    rough: 0,
+    expression: 60,
+    mode: [0, 0, 0, kit, k, 0, 1, 0, style === "Industrial Metal" ? 1 : 5],
+    locked: tracks.map(() => false),
+    on: tracks.map(
+      (_, i) =>
+        i !== 7 &&
+        (i !== 5 ||
+          ["Intro", "Solo", "Outro", "Interlude", "Custom"].includes(kind)),
+    ),
+    rev: tracks.map(() => 0),
+    params: tracks.map(() => [55, 65, 58, 56, 70, 12, 76, 45, 46, 57, 18, 26]),
+    notes: tracks.map(() => [] as Note[]),
+    chords: [0, 5, 2, 6],
+    motif: [0, 2, 1, 0, 4, 3, 2, 1],
+  };
+}
+export type Section = ReturnType<typeof section>;
+export function project(name: string) {
+  return {
+    name,
+    seed: 42,
+    master: 75,
+    sections: [] as Section[],
+    mix: tracks.map((_, i) => ({
+      gain: [78, 70, 90, 98, 51, 78, 79, 42, 45][i],
+      pan: [-65, 65, 0, 0, -12, 14, 0, 32, 0][i],
+      mute: false,
+      solo: false,
+      program: [30, 30, 34, 0, 110, 81, 53, 52, 55][i],
+      space: i === 2 ? 0 : 15,
+      delay: 0,
+      drive: i < 2 ? 14 : 0,
+      chorus: 0,
+      eq: 0,
+      comp: 15,
+    })),
+  };
+}
+export type Project = ReturnType<typeof project>;
+export function degree(s: Section, d: number) {
+  const notes = Array.from(scales[s.scale] as string, (x) => parseInt(x, 16)),
+    l = notes.length;
+  return notes[((d % l) + l) % l] + 12 * Math.floor(d / l);
+}
+const at = (s: Section, b: number) =>
+  s.kind === "Outro" && b === s.bars - 1 ? 0 : s.chords[b % s.chords.length];
+export function generate(s: Section, i: number, sy: Syllable[] = []) {
+  if (s.locked[i]) return;
+  const out: Note[] = [],
+    r = rand(s.seed + i * 10031 + s.rev[i] * 7919),
+    pick = <T>(a: T[]) => a[Math.floor(r() * a.length)],
+    m = s.mode[i],
+    len = bar(s.meter),
+    end = ticks(s),
+    low = tunings[s.tuning],
+    root = low + ((s.key - (low % 12) + 12) % 12);
+  const [
+    complex,
+    agg,
+    mel,
+    speed,
+    dense,
+    rest,
+    repeat,
+    sync,
+    chords,
+    range,
+    human,
+    free,
+  ] = s.params[i].map((x) => x / 100);
+  let [g, , , density, lyric, cycle] = styles[s.style];
+  if (s.blend) {
+    let a = styles[s.blend];
+    density = (density + a[3]) / 2;
+    lyric = (lyric + a[4]) / 2;
+    cycle = a[5];
+    if (i === 0 && r() < 0.5) g = a[0];
+  }
+  const power = s.energy / 100,
+    motif = s.motif,
+    deg = (d: number) => degree(s, d),
+    pitch = (d: number) => root + deg(d),
+    groove = m || (s.kind === "Breakdown" ? 4 : g);
+  const add = (
+    time: number,
+    n: number,
+    d: number,
+    v = 94,
+    a = "open",
+    syl?: Syllable,
+  ) => {
+    let t = clamp(
+      Math.round(time + (i === 6 || i === 7 ? 0 : (r() - 0.5) * human * 28)),
+      0,
+      end - 1,
+    );
+    out.push({
+      i,
+      t,
+      n: clamp(Math.round(n), 0, 127),
+      d: clamp(Math.round(d), 1, end - t),
+      v: clamp(
+        Math.round(
+          v * (0.72 + 0.35 * power) * (0.85 + 0.24 * agg) + (r() - 0.5) * 14,
+        ),
+        10,
+        125,
+      ),
+      a,
+      syl,
+    });
+  };
+  const riff = s.notes[0].filter((x) => x.a !== "fifth");
+  if (i === 6) {
+    let slots = Math.floor((end * sec(s)) / (0.32 - 0.19 * dense));
+    if (sy.length > slots)
+      throw Error(
+        "Текст не помещается. Нужно тактов ≥ " +
+          Math.ceil((sy.length * s.bars) / Math.max(1, slots)) +
+          " или увеличьте плотность вокала.",
+      );
+    let weights = sy.map(
+        (y) => 1 + (y.nucleus.stress ? 0.38 : 0) + (y.phraseEnd ? 0.8 : 0),
+      ),
+      sum = weights.reduce((a, b) => a + b, 0),
+      pos = 0,
+      prev = -1;
+    sy.forEach((y, j) => {
+      let t = Math.round((pos * end) / sum / 60) * 60;
+      pos += weights[j];
+      let next = Math.round((pos * end) / sum / 60) * 60;
+      let snap = (m === 0 ? riff : s.notes[3].filter((x) => x.n === 36)).find(
+        (x) => x.t > prev + 80 && Math.abs(x.t - t) < 60,
+      );
+      if (snap && m !== 4) t = snap.t;
+      t = Math.max(t, prev + 1);
+      prev = t;
+      let b = Math.floor(t / len),
+        c = at(s, b),
+        strong = y.nucleus.stress || t % 480 < 50;
+      let d =
+        m === 5
+          ? 0
+          : strong
+            ? pick([0, 2, 4])
+            : motif[(j + (s.rev[i] % 5)) % 8] +
+              (m === 3 ? pick([-1, 1, 2]) : 0);
+      if (m === 2) d += 2;
+      if (m === 6) d = strong ? 2 : 0;
+      let n = 48 + s.key + deg(c + d);
+      while (n > 67) n -= 12;
+      if (j === sy.length - 1) n = 48 + s.key;
+      add(
+        t,
+        n,
+        Math.max(30, next - t) * (y.phraseEnd ? 0.72 : 0.97),
+        strong ? 108 : 88,
+        "sing",
+        y,
+      );
+    });
+  } else if (i === 7) {
+    for (let x of s.notes[6]) {
+      let n = x.n + [3, 7, 12, 0][m];
+      if (
+        m === 0 &&
+        !Array.from({ length: 24 }, (_, j) => degree(s, j) % 12).includes(
+          (n - s.key + 12) % 12,
+        )
+      )
+        n++;
+      if (m !== 3 || x.t % len < len * 0.6)
+        add(x.t + (m === 3 ? len * 0.33 : 0), n, x.d, 82, "sing", x.syl);
+    }
+  } else {
+    let step =
+      groove === 6 ? 160 : speed > 0.83 ? 80 : speed < 0.33 ? 240 : 120;
+    let pattern = Array.from({ length: Math.ceil(len / step) }, (_, j) => {
+      let a = j % cycle === 0 || j === 0,
+        hit = [
+          false,
+          j % 4 !== 1,
+          true,
+          j % cycle === 0 || j % cycle === 3 || r() < sync * 0.44,
+          j % 4 === 0,
+          true,
+          true,
+          j % 2 === 0 || r() < 0.42,
+          j % cycle === 0 || j % cycle === 2 || j % cycle === 5,
+        ][groove];
+      return {
+        hit:
+          a ||
+          (hit &&
+            r() <
+              clamp(
+                density * 0.63 + dense * 0.65 - rest + 0.2 * (power - 0.7),
+              )),
+        accent: a || (j % 4 === 0 && r() > sync),
+        d: motif[j % 8],
+        fifth: r() < chords,
+      };
+    });
+    let drums = s.notes[3].filter((x) => x.n === 36);
+    for (let b = 0; b < s.bars; b++) {
+      let start = b * len,
+        c = at(s, b),
+        base = pitch(c),
+        last = b === s.bars - 1,
+        fill = last || b % 4 === 3,
+        local = (x: Note) => x.t >= start && x.t < start + len,
+        acc = riff.filter(local),
+        tone = (k: number) => pitch(c + k);
+      if (i === 0) {
+        if (last && s.kind === "Outro") {
+          add(start, root, len * 0.94, 116);
+          add(start, root + 7, len * 0.94, 102, "fifth");
+          continue;
+        }
+        pattern.forEach(({ hit, accent, d, fifth }, j) => {
+          let off = j * step,
+            tail = fill && len - off <= 480;
+          if (
+            off >= len ||
+            (j &&
+              ((!hit && !tail) ||
+                r() < (1 - repeat) * 0.33 ||
+                (power < 0.45 && j % 2)))
+          )
+            return;
+          let k =
+            j === 0
+              ? 0
+              : groove === 5
+                ? [0, 2, 4, 7, 4, 2][j % 6]
+                : tail
+                  ? Math.floor((len - off) / step) % 5
+                  : r() < lyric * mel
+                    ? d
+                    : 0;
+          if (b % 2 && r() < complex * (1 - repeat + 0.1))
+            k += pick([-1, 1, 2]);
+          let n = groove === 7 && !accent ? root : tone(k);
+          if (tail && j === pattern.length - 1 && r() < complex)
+            n = pitch(at(s, b + 1)) - 1;
+          if (s.style === "Experimental" && r() < 0.13) n += 6;
+          while (n > low + 12 + range * 15) n -= 12;
+          while (n < low) n += 12;
+          const chord = accent && fifth && groove !== 5;
+          let dur = Math.min(
+            len - off,
+            step *
+              (groove === 4 ? 2.65 : accent ? 0.94 : 0.48 + 0.24 * (1 - agg)),
+          );
+          add(
+            start + off,
+            n,
+            dur,
+            accent ? 115 : 85,
+            accent ? "open" : groove === 2 ? "tremolo" : "mute",
+          );
+          if (chord) add(start + off, n + 7, dur, 91, "fifth");
+        });
+      }
+      if (i === 1) {
+        for (let x of s.notes[0].filter(local)) {
+          if ((m > 1 && x.a === "fifth") || (m >= 6 && x.v < 90)) continue;
+          let shift = [0, 0, 2, 3, 4, 7, 2, 4, 7][m],
+            n = x.n;
+          if (m > 1) {
+            let idx = Array.from({ length: 45 }, (_, k) => k - 12).sort(
+              (a, b) => Math.abs(pitch(a) - n) - Math.abs(pitch(b) - n),
+            )[0];
+            n =
+              m >= 6
+                ? tone(
+                    (m === 6
+                      ? 4 - motif[Math.floor(x.t / 240) % 8]
+                      : pick([0, 2, 4])) + 7,
+                  )
+                : m === 5
+                  ? x.n + 12
+                  : pitch(idx + shift);
+          }
+          add(
+            x.t + (m === 0 ? 6 + r() * 10 : 0),
+            n,
+            m >= 6 ? Math.min(300, x.d * 2) : x.d,
+            x.v * 0.94,
+            x.a,
+          );
+        }
+      }
+      if (i === 3) {
+        let kit = m;
+        add(start, fill ? 52 : 49, 200, b % 4 ? 72 : 113);
+        for (let u = 0, j = 0; u < len; u += 120, j++) {
+          let t = start + u,
+            lock = acc.some((x) => Math.abs(t - x.t) < 26 && x.v > 83);
+          if (fill && len - u <= 480 && kit !== 9) {
+            add(
+              t,
+              [38, 47, 45, 41][Math.min(3, Math.floor((480 - len + u) / 120))],
+              110,
+              100 + (j % 4) * 5,
+            );
+            continue;
+          }
+          if (kit === 9) {
+            if (j % 8 === 0) add(t, 51, 240, 54);
+            continue;
+          }
+          if (
+            j === 0 ||
+            kit === 1 ||
+            (kit === 2 && j % 2 === 0) ||
+            (kit === 4 && j % 4 === 0) ||
+            (kit === 7 && j % cycle === 0) ||
+            (lock && r() < dense) ||
+            (kit === 0 && j % 8 === 0)
+          )
+            add(t, 36, 95, j % 4 ? 99 : 117);
+          if (
+            kit === 2
+              ? j % 2 === 1
+              : kit === 4
+                ? j % 4 === 2
+                : kit === 3 || kit === 6
+                  ? j === 8
+                  : kit === 5
+                    ? j % 6 === 4
+                    : j % 8 === 4
+          )
+            add(t, 38, 120, 115);
+          if (j % (kit === 6 ? 4 : 2) === 0)
+            add(
+              t,
+              kit === 8 || kit === 5 ? 51 : j % 8 === 6 ? 46 : 42,
+              100,
+              j % 4 ? 62 : 86,
+            );
+          if (kit === 8 && j % 4 === 3) add(t, 54, 80, 68);
+        }
+      }
+      if (i === 2) {
+        let source = m === 2 ? drums.filter(local) : acc;
+        if ([0, 2, 4].includes(m))
+          for (let x of source) {
+            if (x.v < 83 && r() > dense) continue;
+            let n = m === 2 ? base : x.n;
+            if (m === 4 || (m !== 0 && r() < free * mel))
+              n = tone(pick([0, 0, 2, 4]));
+            add(x.t, Math.max(23, n - 12), x.d * 1.14, 108);
+          }
+        else
+          for (
+            let j = 0, u = 0;
+            u < len;
+            j++, u += m === 1 ? 480 : m === 5 ? 120 : 240
+          ) {
+            if (m === 6 && j % 4 === 1) continue;
+            add(
+              start + u,
+              Math.max(
+                23,
+                tone(m === 1 ? 0 : m === 5 ? j % 6 : motif[j % 8]) - 12,
+              ),
+              m === 1 ? 445 : m === 5 ? 100 : 180,
+              101,
+            );
+          }
+      }
+      if (i === 4) {
+        let ar = [3, 5, 6, 7, 9].includes(m),
+          gap = ar
+            ? s.lyrics
+              ? 480
+              : m === 5
+                ? 120
+                : 240
+            : m === 2
+              ? 480
+              : len;
+        for (let u = 0, j = 0; u < len; u += gap, j++) {
+          let phrase =
+            m === 7
+              ? [0, 1, 2, 4, 3, 2, 1, 0]
+              : m === 6
+                ? motif.slice().reverse()
+                : [0, 2, 4, 7, 4, 2];
+          for (let k of ar
+            ? [phrase[(j + (b % 2)) % phrase.length]]
+            : [0, 2, 4])
+            add(
+              start + u,
+              tone(k) + 12 + (m === 7 ? 12 : 0),
+              Math.min(len - u, gap * 0.93),
+              s.lyrics ? 56 : 75,
+            );
+        }
+      }
+      if (i === 5) {
+        let p = b / Math.max(1, s.bars - 1),
+          fast = m === 1 || (p > 0.4 && p < 0.92);
+        let gap = fast
+          ? speed > 0.7
+            ? 80
+            : b % 2
+              ? 120
+              : 160
+          : m === 2
+            ? 320
+            : 240;
+        for (let u = 0, j = 0; u < len; u += gap, j++) {
+          if (last && u >= len * 0.5) {
+            add(start + u, root + 24, len - u, 113, "vibrato");
+            break;
+          }
+          if (j && r() < rest + (1 - mel) * 0.12) continue;
+          let k =
+            m === 4
+              ? [0, 2, 4, 7, 9, 7, 4, 2][j % 8]
+              : fast
+                ? (j % 6) + Math.floor(j / 6) * 2
+                : motif[b % 2 ? 7 - (j % 8) : j % 8];
+          let n =
+            tone(k) +
+            12 +
+            (p > 0.6 ? 12 : 0) +
+            (m === 3 && j % 6 === 5 ? -1 : 0);
+          while (n > 72 + range * 18) n -= 12;
+          add(
+            start + u,
+            n,
+            gap * (m === 2 ? 1.06 : 0.9),
+            fast ? 100 : 96,
+            j === 0 ? "bend" : fast && j % 5 === 4 ? "slide" : "legato",
+          );
+        }
+      }
+      if (i === 8 && (b === 0 || last))
+        add(
+          last ? start + Math.floor(len / 2) : 0,
+          m === 6 ? 28 : 48,
+          last ? len / 2 : len * 0.48,
+          98,
+          "fx",
+        );
+    }
+  }
+  s.notes[i] = out.sort((x, y) => x.t - y.t);
+}
+export const order = [0, 1, 3, 2, 4, 5, 6, 7, 8];
+export function arrange(
+  style: string,
+  bpm: number,
+  seconds: number,
+  seed: number,
+  blend = "",
+  lyrics = "",
+  key = 2,
+  scale = "Minor",
+  meter = "4/4",
+) {
+  let r = rand(seed),
+    motif = [0, ...Array.from({ length: 6 }, () => Math.floor(r() * 5)), 0];
+  let seq =
+    seconds < 20
+      ? [9]
+      : seconds < 60
+        ? [0, 1, 3, 6, 8]
+        : [0, 1, 2, 3, 1, 3, 5, 6, 4, 3, 8];
+  let weight = [1, 3, 1, 2, 1, 2, 3, 1, 1, 1],
+    w = seq.reduce((v, k) => v + weight[k], 0);
+  let odd = styles[style][6] || styles[blend]?.[6];
+  let result = seq.map((k, j) => {
+    let s = section(style, seed + k * 733, parts[k]);
+    Object.assign(s, {
+      key,
+      bpm,
+      scale,
+      meter,
+      blend,
+      motif,
+      energy: [42, 72, 80, 98, 59, 96, 94, 45, 58, 83][k],
+    });
+    if (odd && [2, 4, 6].includes(k)) s.meter = meters[odd];
+    if (k === 5) {
+      s.bpm = Math.max(40, Math.round(bpm * 0.82));
+      s.mode[3] = 6;
+    }
+    if (k === 3) {
+      s.chords = [5, 6, 0, 0];
+      s.mode[1] = 2;
+    }
+    if (k === 0 || k === 8) {
+      s.mode[0] = 5;
+      s.mode[3] = 9;
+      s.on[1] = false;
+      s.seed = seed;
+    }
+    if (k === 6) s.mode[5] = 3;
+    if ([1, 3, 9].includes(k)) s.lyrics = lyrics;
+    s.bars = Math.max(
+      1,
+      Math.round(((seconds * weight[k]) / w / duration(s)) * 4),
+    );
+    if (j > 3 && k === 1) s.rev[0] = 1;
+    return s;
+  });
+  return result.flatMap((a) => {
+    let limit = Math.max(1, Math.floor(85 / (duration(a) / a.bars)));
+    if (a.bars <= limit) return [a];
+    return Array.from({ length: Math.ceil(a.bars / limit) }, (_, j) => ({
+      ...structuredClone(a),
+      bars: Math.min(limit, a.bars - j * limit),
+    }));
+  });
+}
