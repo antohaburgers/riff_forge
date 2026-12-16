@@ -5,7 +5,8 @@
   "scripts": {
     "build": "tsc --noEmit && vite build --base=./ && node cache.mjs",
     "dev": "vite",
-    "test": "node --experimental-strip-types scripts/check.mjs"
+    "test": "node --experimental-strip-types scripts/check.mjs",
+    "standalone": "npm run build && node scripts/standalone.mjs"
   },
   "keywords": [],
   "author": "",

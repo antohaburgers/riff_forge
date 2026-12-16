@@ -9,7 +9,7 @@ import {
   order,
   ticks,
   duration,
-} from "../music.ts";
+} from "../src/music.ts";
 for (const style of Object.keys(styles)) {
   const make = () => {
     let s = section(style, 128);
