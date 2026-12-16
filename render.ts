@@ -5,6 +5,8 @@ import { writeGestures } from "./wire";
 import type { Syllable, Gesture } from "./types";
 import {
   duration,
+  sungPitch,
+  degree,
   sec,
   generate,
   order,
@@ -43,6 +45,8 @@ function sing(s: Section, i: number, size: number) {
     v,
     s.pitch,
     s.vibrato,
+    s.mode[6],
+    s.params[6][1],
     s.rough,
     s.expression,
   ]);
@@ -51,7 +55,7 @@ function sing(s: Section, i: number, size: number) {
     female: [1, 4, 9].includes(v) ? 1 : v === 7 ? 0.44 : 0,
     child: 0,
   };
-  let h = x.engine_new(48000),
+  let h = x.engine_new(rate),
     result = new Float32Array(size);
   try {
     x.engine_set_body(h, body.female, 0);
@@ -62,11 +66,7 @@ function sing(s: Section, i: number, size: number) {
       do {
         let n = notes[j++];
         line.push({
-          midi: clamp(
-            n.n + s.pitch + [0, 7, -4, -9, 5, -2, -12, 0, -7, 7][v],
-            30,
-            88,
-          ),
+          midi: sungPitch(s, i, n.n),
           beats: n.d / 480,
           syl: n.syl,
         });
@@ -98,19 +98,26 @@ function sing(s: Section, i: number, size: number) {
     );
     let peak = 0.001;
     for (let j = 0; j < size; j += 2048) {
-      let p = x.engine_render(h, 3072),
-        b = new Float32Array(x.memory.buffer, p, 3072);
+      let p = x.engine_render(h, 2048),
+        b = new Float32Array(x.memory.buffer, p, 2048);
       for (let k = 0; k < 2048 && j + k < size; k++) {
-        let u = Math.floor(k * 1.5),
-          a = (b[u] + b[u + 1]) * 0.5;
+        let a = b[k];
         peak = Math.max(peak, Math.abs(a));
         result[j + k] = a;
       }
     }
-    let crush = 1 + s.rough * 0.05 + ([6, 8, 9].includes(v) ? 5 : 0);
+    let shade = 0,
+      crush =
+        0.8 +
+        s.params[6][1] * 0.006 +
+        s.rough * 0.05 +
+        ([6, 8, 9].includes(v) ? 5 : 0);
     for (let j = 0; j < size; j++) {
       let a =
         Math.tanh((result[j] * crush) / peak) * (0.36 + s.expression * 0.003);
+      shade += 0.23 * (a - shade);
+      if (v === 2 || v === 3) a = 0.56 * a + 0.44 * shade;
+      if (v === 4 || v === 9) a += 0.4 * (a - shade);
       if (v === 7) a *= 0.65 + 0.35 * Math.cos((j * 2 * Math.PI * 62) / rate);
       if ((v === 5 || s.mode[6] === 6) && j > 780) a += result[j - 780] * 0.36;
       result[j] = a;
@@ -254,7 +261,21 @@ async function task(q: any) {
   }
   if (q.mix) return render(q.s, q.mix);
   for (let s of q.list as Section[]) {
+    // Translate the chorus contour into local scale degrees for the opening of a solo.
     let sy: Syllable[] = [];
+    if (q.list.length > 1 && s.kind === "Solo") {
+      let hook: Section = q.list.find((a) => a.kind === "Chorus");
+      if (hook?.notes[6].length) {
+        s.motif = s.motif.map((v, j) => {
+          let n = hook.notes[6][j % hook.notes[6].length].n;
+          return Array.from({ length: 7 }, (_, k) => k).sort(
+            (a, b) =>
+              Math.abs(degree(hook, a) - ((n - hook.key + 12) % 12)) -
+              Math.abs(degree(hook, b) - ((n - hook.key + 12) % 12)),
+          )[0];
+        });
+      }
+    }
     if (q.ids.includes(6) && s.lyrics.trim() && !s.locked[6]) {
       if (!x) await initVoice();
       for (let line of s.lyrics.trim().split(/\n+/)) {

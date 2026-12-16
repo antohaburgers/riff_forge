@@ -3,6 +3,7 @@ import { Zip, ZipPassThrough } from "fflate";
 import { audioBufferToWav } from "spessasynth_lib";
 import {
   bar,
+  sungPitch,
   section,
   ticks,
   tracks,
@@ -55,7 +56,7 @@ export function midi(p: Project) {
       });
       for (let n of notes) {
         let time = n.t + pos,
-          noteNumber = n.n;
+          noteNumber = [6, 7].includes(i) ? sungPitch(s, i, n.n) : n.n;
         line.push(
           { type: "noteOn", time, channel, noteNumber, velocity: n.v },
           {
@@ -151,17 +152,44 @@ export function readMidi(buffer: ArrayBuffer) {
   let all = groups[0],
     len = bar(s.meter),
     end = all.reduce((a, n) => Math.max(a, n.t + n.d), 0);
+  if (
+    !Number.isFinite(len) ||
+    len <= 0 ||
+    !/^([1-9]|[12][0-9]|3[0-2])\/(2|4|8|16)$/.test(s.meter) ||
+    (end * 60) / 480 / s.bpm > 3600
+  )
+    throw Error("Неподдерживаемый размер или длина MIDI");
+  const chunk = Math.min(
+    8,
+    Math.max(1, Math.floor((85 * s.bpm * 480) / (60 * len))),
+  );
+  const weights = Array(12).fill(0);
+  for (const n of all) weights[n.n % 12] += n.d * n.v;
+  s.key = weights.indexOf(Math.max(...weights));
   let list = [];
-  for (let start = 0; start < end; start += len * 8) {
+  for (let start = 0; start < end; start += len * chunk) {
     let part = structuredClone(s);
-    part.bars = Math.min(8, Math.ceil((end - start) / len));
+    part.bars = Math.min(chunk, Math.ceil((end - start) / len));
     part.notes[0] = all
-      .filter((n) => n.t < start + len * 8 && n.t + n.d > start)
+      .filter((n) => n.t < start + len * chunk && n.t + n.d > start)
       .map((n) => ({
         ...n,
         t: Math.max(0, n.t - start),
-        d: Math.min(start + len * 8, n.t + n.d) - Math.max(n.t, start),
+        d: Math.min(start + len * chunk, n.t + n.d) - Math.max(n.t, start),
       }));
+    part.chords = Array.from({ length: part.bars }, (_, j) => {
+      const anchor = part.notes[0].find(
+        (n) => n.t >= j * len && n.t < (j + 1) * len,
+      );
+      if (!anchor) return 0;
+      const rel = (anchor.n - part.key + 12) % 12;
+      const scale = [0, 2, 3, 5, 7, 8, 10];
+      return scale.reduce(
+        (best, n, k) =>
+          Math.abs(rel - n) < Math.abs(rel - scale[best]) ? k : best,
+        0,
+      );
+    });
     part.locked[0] = true;
     list.push(part);
   }

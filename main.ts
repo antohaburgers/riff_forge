@@ -2,7 +2,11 @@ import { section } from "./music";
 const worker = new Worker(new URL("./render.ts", import.meta.url), {
   type: "module",
 });
-worker.onerror = (e) => console.error(e.message);
+worker.onerror = (e) => {
+  for (let [, reject] of pending.values())
+    reject(new Error(e.message || "Не удалось загрузить звуковой движок"));
+  pending.clear();
+};
 let id = 0,
   pending = new Map<number, any>();
 worker.onmessage = ({ data }) => {
@@ -21,6 +25,7 @@ import "./style.css";
 import { get, set, del, keys as dbkeys } from "idb-keyval";
 import {
   project,
+  sungPitch,
   arrange,
   tracks,
   colors,
@@ -179,9 +184,9 @@ const btn = (a: string, i = "", t = "", cls = "", hint = "") =>
 const select = (id: string, v: any, arr: any[], num = false) =>
   `<select data-f="${id}">${arr.map((x, j) => `<option value="${esc(num ? j : x)}" ${(num ? j : x) === v ? "selected" : ""}>${esc(x || "—")}</option>`).join("")}</select>`;
 const num = (id: string, v: number, min: number, max: number) =>
-  `<input type="number" data-f="${id}" min="${min}" max="${max}" value="${v}">`;
+  `<input type="number" data-f="${id}" min="${min}" max="${max}" value="${esc(v)}">`;
 const range = (id: string, v: number, min = 0, max = 100) =>
-  `<input type="range" min="${min}" max="${max}" value="${v}" data-f="${id}"><output>${v}</output>`;
+  `<input type="range" min="${min}" max="${max}" value="${v}" data-f="${id}"><output>${esc(v)}</output>`;
 const field = (name: string, html: string) =>
   `<label><small>${name}</small><div>${html}</div></label>`;
 const stamp = (x: number) =>
@@ -336,7 +341,7 @@ async function render(a: Section) {
   return job({ s: a, mix: p.mix });
 }
 async function play(voice = false, infinite = false) {
-  let offset = paused;
+  let offset = voice ? 0 : paused;
   stop();
   let run = token;
   preview = voice;
@@ -346,7 +351,13 @@ async function play(voice = false, infinite = false) {
   let ready = audio();
   balance();
   ui();
-  await ready;
+  try {
+    await ready;
+  } catch (error) {
+    stop();
+    ui();
+    throw error;
+  }
   let i = si,
     start = 0,
     a = s(),
@@ -411,7 +422,19 @@ function progress() {
     timeline = timeline.filter((t) => t.end > now);
     let t = timeline[0];
     where = t?.index ?? si;
-    if (t) currentJam = t.a;
+    if (t && currentJam !== t.a) {
+      currentJam = t.a;
+      let col = $("#col" + where),
+        roll = $("#roll");
+      if (
+        col &&
+        roll &&
+        (col.offsetLeft + col.offsetWidth >
+          roll.scrollLeft + roll.clientWidth ||
+          col.offsetLeft < roll.scrollLeft + 150)
+      )
+        roll.scrollLeft = Math.max(0, col.offsetLeft - 185);
+    }
     let pos = t ? Math.max(0, now - t.start) : paused;
     if ($("#clock"))
       $("#clock").textContent =
@@ -434,12 +457,13 @@ function instruments() {
   return `<div class="row wrap">${tracks.map((v, i) => ([6, 7].includes(i) ? "" : btn("track:" + i, ic[i], v, i === ti ? "active" : ""))).join("")}</div>
 <div class="panel"><div class="row wrap"><h2>${tracks[ti]}</h2>${select("mode", a.mode[ti], modes[ti], true)}${ti === 0 ? select("tuning", a.tuning, Object.keys(tunings)) : ""}${actions(ti)}</div>
 <canvas data-wave="${si}:${ti}" class="big"></canvas>
-<div class="grid">${(ti === 0 ? knobs : knobs.filter((_, k) => (({ 1: [1, 10], 2: [1, 2, 4, 10, 11], 3: [1, 4, 10], 4: [1, 10], 5: [1, 2, 3, 5, 9, 10], 8: [1] })[ti] || []).includes(k))).map((k) => field(k, range("param:" + knobs.indexOf(k), a.params[ti][knobs.indexOf(k)]))).join("")}</div></div>`;
+<div class="grid">${(ti === 0 ? knobs : knobs.filter((_, k) => (({ 1: [1, 10], 2: [1, 2, 4, 10, 11], 3: [1, 4, 10], 4: [1, 10], 5: [0, 1, 2, 3, 5, 9, 10, 11], 8: [1] })[ti] || []).includes(k))).map((k) => field(ti === 5 && k === "Сложность" ? "Виртуозность" : ti === 5 && k === "Независимость" ? "Прогрессивность" : k, range("param:" + knobs.indexOf(k), a.params[ti][knobs.indexOf(k)]))).join("")}</div></div>`;
 }
 function actions(i: number) {
   return (
     btn("gen:" + i, "RefreshCw", "Regenerate", "primary") +
     btn("mutate:" + i, "Shuffle", "Mutate") +
+    btn("extend:" + i, "ArrowRight", "Continue") +
     btn(
       "lock:" + i,
       s().locked[i] ? "Lock" : "LockOpen",
@@ -463,9 +487,9 @@ function vocals() {
 <textarea data-f="lyrics" placeholder="${a.lang === "RU" ? "Текст этой секции…" : "Lyrics for this section…"}">${esc(a.lyrics)}</textarea>
 <p>${a.lang === "RU" ? "Ударение после гласной • Байка́л. Дефис делит слоги." : "Use hyphens for syllables. One phrase per line."}</p>
 <div class="row wrap">${btn("sing", "Mic", "Generate Vocals", "primary") + btn("gen:6", "Dices", "Regenerate Melody") + btn("preview", "Play", "Preview") + btn("lock:6", a.locked[6] ? "Lock" : "LockOpen")}</div>
-<div class="row wrap">${a.notes[6].map((n, j) => btn("note:" + j, "", esc(n.syl.text) + " · " + keys[n.n % 12] + (Math.floor(n.n / 12) - 1), "syll")).join("")}</div></div>
+<div class="row wrap">${a.notes[6].map((n, j) => btn("note:" + j, "", esc(n.syl.text) + " · " + keys[sungPitch(a, 6, n.n) % 12] + (Math.floor(sungPitch(a, 6, n.n) / 12) - 1), "syll")).join("")}</div></div>
 <div class="panel"><header>${select("vMode", a.mode[6], modes[6], true)}${btn("on:7", "Mic", "Backing", a.on[7] ? "active" : "")}</header>
-<div class="grid">${field("Бэк-вокал", select("backVoice", a.backVoice, voices, true)) + field("Гармония", select("harmony", a.mode[7], modes[7], true)) + field("Высота", range("pitch", a.pitch, -12, 12)) + field("Вибрато", range("vibrato", a.vibrato)) + field("Хрипота", range("rough", a.rough)) + field("Экспрессия", range("expression", a.expression)) + field("Плотность", range("vDensity", a.params[6][4])) + field("Громкость", range("mix:6:gain", p.mix[6].gain))}</div>
+<div class="grid">${field("Бэк-вокал", select("backVoice", a.backVoice, voices, true)) + field("Гармония", select("harmony", a.mode[7], modes[7], true)) + field("Высота", range("pitch", a.pitch, -12, 12)) + field("Вибрато", range("vibrato", a.vibrato)) + field("Агрессия", range("vAgg", a.params[6][1])) + field("Хрипота", range("rough", a.rough)) + field("Экспрессия", range("expression", a.expression)) + field("Плотность", range("vDensity", a.params[6][4])) + field("Громкость", range("mix:6:gain", p.mix[6].gain))}</div>
 <div class="row wrap">${btn("gen:7", "RefreshCw", "Backing") + btn("lock:7", a.locked[7] ? "Lock" : "LockOpen") + btn("accent", "", "Ударение ◌́")}</div></div></div>`;
 }
 function mixer() {
@@ -566,8 +590,7 @@ ${[song, instruments, vocals, mixer][tab]()}</article>
 let clip: { i: number; a: Section },
   presets: any[] = [],
   songOptions: any = {},
-  noteIndex = 0,
-  editTrack = 0;
+  noteIndex = 0;
 async function regen(ids: number[], vary = true, mutate = false) {
   let a = structuredClone(s());
   if (ids.every((i) => a.locked[i]))
@@ -685,10 +708,42 @@ function upload(kind: string) {
       if (file.name.endsWith(".json")) {
         q = JSON.parse(new TextDecoder().decode(data));
         if (
-          !q.sections?.length ||
+          !Array.isArray(q.sections) ||
+          !q.sections.length ||
+          q.sections.length > 512 ||
+          !Number.isFinite(q.master) ||
+          typeof q.name !== "string" ||
+          !Array.isArray(q.mix) ||
+          q.mix.some((m) =>
+            Object.values(m).some(
+              (v) => typeof v !== "boolean" && !Number.isFinite(v),
+            ),
+          ) ||
           q.mix?.length !== 9 ||
           q.sections.some(
             (a) =>
+              !Number.isInteger(a.bars) ||
+              a.bars < 1 ||
+              a.bars > 2000 ||
+              !Number.isFinite(a.bpm) ||
+              a.bpm > 300 ||
+              !keys[a.key] ||
+              typeof a.lyrics !== "string" ||
+              !Array.isArray(a.params) ||
+              a.params.length !== 9 ||
+              a.params.some(
+                (row) =>
+                  !Array.isArray(row) ||
+                  row.length !== 12 ||
+                  row.some((v) => !Number.isFinite(v)),
+              ) ||
+              !Object.hasOwn(tunings, a.tuning) ||
+              !Object.hasOwn(styles, a.style) ||
+              !Object.hasOwn(scales, a.scale) ||
+              !Array.isArray(a.chords) ||
+              !a.chords.length ||
+              a.chords.some((v) => !Number.isInteger(v) || Math.abs(v) > 14) ||
+              !Array.isArray(a.notes) ||
               a.notes?.length !== 9 ||
               !styles[a.style] ||
               !parts.includes(a.kind) ||
@@ -698,9 +753,17 @@ function upload(kind: string) {
               a.bpm < 40 ||
               !Number.isFinite(duration(a)) ||
               a.notes.some(
-                (x) =>
+                (x, i) =>
                   !Array.isArray(x) ||
-                  x.some((n) => !Number.isFinite(n.n + n.d + n.t + n.v)),
+                  x.some(
+                    (n) =>
+                      !Number.isFinite(n.n + n.d + n.t + n.v) ||
+                      n.t < 0 ||
+                      n.n < 0 ||
+                      n.n > 127 ||
+                      n.d <= 0 ||
+                      ([6, 7].includes(i) && typeof n.syl?.text !== "string"),
+                  ),
               ),
           )
         )
@@ -756,6 +819,7 @@ async function action(str: string) {
     return;
   }
   if (a === "stop" || a === "home") {
+    toast.hidden = true;
     stop();
     if (a === "home") {
       si = 0;
@@ -869,6 +933,7 @@ async function action(str: string) {
       "Экспорт",
       '<div class="row wrap">' +
         btn("wav:-1", "Download", "WAV", "primary") +
+        btn("mp3:-1", "Music", "MP3") +
         btn("midi", "Music", "MIDI") +
         btn("json", "Save", "JSON") +
         btn("wav:-2", "Layers", "ZIP · 9 WAV") +
@@ -911,11 +976,30 @@ async function action(str: string) {
     ui();
     return;
   }
-  if (a === "wav") {
+  if (a === "wav" || a === "mp3") {
     ui();
     let file = await audioFile(p, i, render, (k) =>
       tell("Рендер " + (k + 1) + " / " + p.sections.length, 120000),
     );
+    if (a === "mp3") {
+      tell("MP3 • 192 кбит/с", 120000);
+      const encoder = new Worker(new URL("./mp3.ts", import.meta.url), {
+        type: "module",
+      });
+      try {
+        const result = await new Promise<Blob>((ok, no) => {
+          encoder.onmessage = (e) =>
+            e.data instanceof Blob ? ok(e.data) : no(Error(e.data));
+          encoder.onerror = (e) => no(Error(e.message));
+          encoder.postMessage(file);
+        });
+        download(p.name + ".mp3", result);
+        tell("MP3 готов");
+      } finally {
+        encoder.terminate();
+      }
+      return;
+    }
     download(
       p.name + (i >= 0 ? " " + tracks[i] : "") + (i === -2 ? ".zip" : ".wav"),
       file,
@@ -1005,6 +1089,14 @@ async function action(str: string) {
         throw Error("Скопируйте ту же дорожку с равным числом долей");
       z.notes[i] = structuredClone(clip.a.notes[i]);
     }
+    if (a === "extend") {
+      if (z.locked[i]) throw Error("Партия заблокирована");
+      let next = structuredClone(z);
+      next.rev[i]++;
+      next.motif = next.motif.slice(4).concat(next.motif.slice(0, 4));
+      let [continuation] = await job({ list: [next], ids: [i] });
+      p.sections.splice(++si, 0, continuation);
+    }
     if (a === "band") await regen(order);
     if (a === "gen" || a === "mutate") await regen([i], true, a === "mutate");
     if (a === "sing") {
@@ -1051,7 +1143,10 @@ async function action(str: string) {
   }
 }
 async function run(fn: () => Promise<any>) {
-  if (busy) return;
+  if (busy) {
+    tell("Дождитесь окончания операции");
+    return;
+  }
   busy = true;
   try {
     await fn();
@@ -1104,15 +1199,23 @@ document.onchange = (e) =>
       else if (f === "master") p.master = v;
       else if (f === "mix") p.mix[+i][k] = +v;
       else if (f === "param") a.params[ti][+i] = +v;
-      else if (f === "mode") a.mode[ti] = +v;
-      else if (f === "vMode") a.mode[6] = +v;
+      else if (f === "mode") {
+        a.mode[ti] = +v;
+        if (ti === 4) modePrograms(a);
+      } else if (f === "vMode") a.mode[6] = +v;
       else if (f === "harmony") a.mode[7] = +v;
+      else if (f === "vAgg") a.params[6][1] = +v;
       else if (f === "vDensity") a.params[6][4] = +v;
       else if (f === "note") {
         if (a.locked[6]) throw Error("Вокал заблокирован");
         let n = a.notes[6][noteIndex];
         n[i] = v;
         n.d = Math.min(n.d, ticks(a) - n.t);
+        if (
+          n.t <= (a.notes[6][noteIndex - 1]?.t ?? -1) ||
+          n.t >= (a.notes[6][noteIndex + 1]?.t ?? ticks(a))
+        )
+          throw Error("Сохраните порядок слогов");
       } else if (f === "chords") {
         let c = v.trim().split(/\s+/).map(Number);
         if (c.some((x) => !Number.isInteger(x) || Math.abs(x) > 14))

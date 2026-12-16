@@ -4,12 +4,14 @@
   "description": "",
   "scripts": {
     "build": "tsc --noEmit && vite build --base=./ && node cache.mjs",
-    "dev": "vite"
+    "dev": "vite",
+    "test": "node --experimental-strip-types scripts/check.mjs"
   },
   "keywords": [],
   "author": "",
   "type": "module",
   "dependencies": {
+    "@breezystack/lamejs": "^1.2.7",
     "fflate": "^0.8.4",
     "idb-keyval": "^6.3.0",
     "lucide": "^1.93.0",

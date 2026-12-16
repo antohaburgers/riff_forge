@@ -257,6 +257,11 @@ export function degree(s: Section, d: number) {
 }
 const at = (s: Section, b: number) =>
   s.kind === "Outro" && b === s.bars - 1 ? 0 : s.chords[b % s.chords.length];
+// Octave changes preserve pitch classes for the two voices.
+export function sungPitch(s: Section, i: number, n: number) {
+  const v = i === 6 ? s.voice : s.backVoice;
+  return clamp(n + s.pitch + [0, 12, 0, -12, 12, 0, -12, 0, 0, 12][v], 30, 88);
+}
 export function generate(s: Section, i: number, sy: Syllable[] = []) {
   if (s.locked[i]) return;
   const out: Note[] = [],
@@ -362,6 +367,11 @@ export function generate(s: Section, i: number, sy: Syllable[] = []) {
       if (m === 6) d = strong ? 2 : 0;
       let n = 48 + s.key + deg(c + d);
       while (n > 67) n -= 12;
+      if (j && m !== 3) {
+        const prevNote = out[j - 1].n;
+        if (n - prevNote > 7 && n >= 60) n -= 12;
+        if (prevNote - n > 7 && n < 56) n += 12;
+      }
       if (j === sy.length - 1) n = 48 + s.key;
       add(
         t,
@@ -372,6 +382,11 @@ export function generate(s: Section, i: number, sy: Syllable[] = []) {
         y,
       );
     });
+    for (let j = 0; j < out.length - 1; j++) {
+      const n = out[j],
+        space = out[j + 1].t - n.t;
+      n.d = Math.max(1, Math.round(space * (n.syl.phraseEnd ? 0.72 : 1)));
+    }
   } else if (i === 7) {
     for (let x of s.notes[6]) {
       let n = x.n + [3, 7, 12, 0][m];
@@ -561,7 +576,11 @@ export function generate(s: Section, i: number, sy: Syllable[] = []) {
           for (let x of source) {
             if (x.v < 83 && r() > dense) continue;
             let n = m === 2 ? base : x.n;
-            if (m === 4 || (m !== 0 && r() < free * mel))
+            if (
+              m === 4 ||
+              (m !== 0 && r() < free * mel) ||
+              (m === 0 && fill && r() < complex * free)
+            )
               n = tone(pick([0, 0, 2, 4]));
             add(x.t, Math.max(23, n - 12), x.d * 1.14, 108);
           }
@@ -576,7 +595,9 @@ export function generate(s: Section, i: number, sy: Syllable[] = []) {
               start + u,
               Math.max(
                 23,
-                tone(m === 1 ? 0 : m === 5 ? j % 6 : motif[j % 8]) - 12,
+                tone(
+                  m === 1 ? 0 : m === 5 ? j % 6 : motif[(j + s.rev[i]) % 8],
+                ) - 12,
               ),
               m === 1 ? 445 : m === 5 ? 100 : 180,
               101,
@@ -602,8 +623,10 @@ export function generate(s: Section, i: number, sy: Syllable[] = []) {
                 ? motif.slice().reverse()
                 : [0, 2, 4, 7, 4, 2];
           for (let k of ar
-            ? [phrase[(j + (b % 2)) % phrase.length]]
-            : [0, 2, 4])
+            ? [phrase[(j + (b % 2) + s.rev[i] * 2) % phrase.length]]
+            : s.rev[i] % 2
+              ? [2, 4, 7]
+              : [0, 2, 4])
             add(
               start + u,
               tone(k) + 12 + (m === 7 ? 12 : 0),
@@ -614,7 +637,7 @@ export function generate(s: Section, i: number, sy: Syllable[] = []) {
       }
       if (i === 5) {
         let p = b / Math.max(1, s.bars - 1),
-          fast = m === 1 || (p > 0.4 && p < 0.92);
+          fast = m === 1 || (p > 0.65 - complex * 0.48 && p < 0.92);
         let gap = fast
           ? speed > 0.7
             ? 80
@@ -640,7 +663,7 @@ export function generate(s: Section, i: number, sy: Syllable[] = []) {
             tone(k) +
             12 +
             (p > 0.6 ? 12 : 0) +
-            (m === 3 && j % 6 === 5 ? -1 : 0);
+            ((m === 3 || free > 0.7) && j % 6 === 5 ? -1 : 0);
           while (n > 72 + range * 18) n -= 12;
           add(
             start + u,
@@ -714,6 +737,7 @@ export function arrange(
     }
     if (k === 6) s.mode[5] = 3;
     if ([1, 3, 9].includes(k)) s.lyrics = lyrics;
+    if (lyrics && !/[а-яё]/i.test(lyrics)) s.lang = "EN";
     s.bars = Math.max(
       1,
       Math.round(((seconds * weight[k]) / w / duration(s)) * 4),
