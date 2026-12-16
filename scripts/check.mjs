@@ -71,3 +71,45 @@ for (let [lang, lyrics, meter, bpm] of [
   );
   assert(rms.every((x) => Number.isFinite(x) && x > 0.0001));
 }
+
+// Compare like-for-like: one seed, meter, tempo, bank, and no song corpus.
+import { newLab, shortlist, fromRiff, vote } from "../src/lab.ts";
+const neutral = { count: 0, weight: [] };
+const lab = newLab(section("Thrash Metal"), 15486);
+const choices = shortlist(lab, neutral);
+assert.equal(choices.length, 3);
+assert.deepEqual(choices, await ask({ lab, taste: neutral }));
+const [original, other] = choices;
+const [child] = shortlist(lab, neutral, original.cell, other.cell);
+assert.deepEqual(child.cell.pos, original.cell.pos);
+assert.deepEqual(
+  child.cell.steps,
+  original.cell.pos.map(
+    (_, j) =>
+      other.cell.steps[
+        Math.floor((j * other.cell.steps.length) / original.cell.pos.length)
+      ],
+  ),
+);
+const song = fromRiff(original, 150, "");
+const generated = await ask({ list: song.sections, ids: order });
+const verse = generated.find((a) => a.kind === "Verse");
+assert(verse.locked[0]);
+assert.deepEqual(verse.notes[0], original.notes[0]);
+assert.deepEqual(
+  generated.filter((a) => a.kind === "Chorus").map((a) => a.notes[0])[0],
+  generated.filter((a) => a.kind === "Chorus")[1].notes[0],
+);
+assert.notDeepEqual(
+  vote(neutral, original.cell, 1).weight,
+  vote(neutral, original.cell, -1).weight,
+);
+const counts = (style) =>
+  Array.from(
+    { length: 12 },
+    (_, k) =>
+      shortlist(newLab(section(style), 100 + k), neutral)[0].cell.pos.length,
+  ).reduce((a, b) => a + b) / 12;
+assert(counts("Thrash Metal") > counts("Doom Metal") * 2);
+assert(counts("Black Metal") > counts("Djent"));
+console.log("Lab ranking, crossover, genre density and song anchor OK");

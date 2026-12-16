@@ -601,3 +601,72 @@ aside {
     margin: 12px 0;
   }
 }
+nav .labBtn {
+  color: #7feabc;
+  border: 1px solid #335947;
+}
+.labSettings {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.labSettings label {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 145px;
+}
+.labSettings label div {
+  flex: 1;
+}
+.labPanel .big {
+  height: clamp(72px, 21vh, 210px);
+  margin: 12px 0;
+}
+.labPanel button.active {
+  background: #245541;
+}
+@media (max-width: 980px) {
+  nav strong {
+    margin-right: 4px;
+  }
+  nav button {
+    padding-inline: 6px;
+    letter-spacing: 0;
+  }
+  .labSettings {
+    gap: 4px;
+  }
+  .labPanel {
+    margin-top: 7px;
+  }
+  .labPanel .big {
+    margin: 6px 0;
+    height: clamp(58px, 19vh, 124px);
+  }
+}
+@media (max-width: 810px) {
+  nav strong {
+    font-size: 0;
+    gap: 0;
+  }
+  nav {
+    overflow: auto;
+    scrollbar-width: none;
+    gap: 2px;
+  }
+}
+@media (max-width: 570px) {
+  nav strong {
+    display: none;
+  }
+  nav button {
+    font-size: 10px;
+    padding-inline: 5px;
+  }
+  .labPanel .row span {
+    display: none;
+  }
+}

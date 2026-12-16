@@ -1,3 +1,4 @@
+import { shortlist } from "./lab.ts";
 import { SoundBankLoader, SpessaSynthProcessor } from "spessasynth_core";
 import { gunzipSync } from "fflate";
 import { initChimera, call, chimeraModule } from "./chimera";
@@ -259,6 +260,7 @@ async function task(q: any) {
     bank = b;
     return b.presets.map((p) => [p.program, p.name, p.isGMGSDrum]);
   }
+  if (q.lab) return shortlist(q.lab, q.taste, q.parent, q.mate);
   if (q.mix) return render(q.s, q.mix);
   for (let s of q.list as Section[]) {
     // Translate the chorus contour into local scale degrees for the opening of a solo.

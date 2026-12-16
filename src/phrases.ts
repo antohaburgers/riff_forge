@@ -1,0 +1,417 @@
+import {
+  bar,
+  clamp,
+  degree,
+  rand,
+  styles,
+  tunings,
+  scales,
+  type Section,
+  type Note,
+} from "./music.ts";
+
+// Inter-onset weights in sixteenths (triplet units for ternary grooves).
+// The interval pool, pedal probability, release and phrase direction are independent.
+type Grammar = [number[], number[], number, number, number];
+const grammar: Record<string, Grammar> = {
+  "Heavy Metal": [[2, 2, 1, 1, 4], [1, 2, -1, -2, 4], 0.48, 0.8, 1],
+  "Progressive Metal": [[3, 2, 3, 1, 2, 4], [1, 2, -1, 3, -2], 0.32, 0.79, 1],
+  "Thrash Metal": [[1, 1, 1, 2, 2], [1, -1, -2, 3], 0.73, 0.54, -1],
+  "Groove Metal": [[3, 3, 2, 4, 6], [-1, 2, 1, -2], 0.68, 0.58, -1],
+  "Death Metal": [[1, 1, 2, 1, 3], [-1, 1, 3, -3], 0.47, 0.56, -1],
+  "Melodic Death Metal": [[1, 1, 2, 2], [1, -1, 2, -2], 0.29, 0.87, 1],
+  "Black Metal": [[1, 1, 1, 1, 2], [-1, 1, 2], 0.06, 0.96, -1],
+  Djent: [[3, 3, 2, 5, 7, 1], [1, -1, 4], 0.84, 0.32, -1],
+  "Doom Metal": [[8, 8, 6, 4, 12], [-1, -2, 1], 0.17, 0.97, -1],
+  "Power Metal": [[2, 1, 1, 2, 2], [2, 1, 1, -1, 4], 0.38, 0.83, 1],
+  "Symphonic Metal": [[3, 3, 2, 1], [2, 2, -1, -2], 0.22, 0.91, 1],
+  "Folk Metal": [[2, 1, 1, 1, 3], [1, 1, -1, 2, -2], 0.23, 0.86, 1],
+  "Industrial Metal": [[2, 2, 2, 4, 1], [-1, 1, 2], 0.76, 0.54, -1],
+  "Technical Metal": [[1, 2, 1, 3, 1], [3, -2, 1, -1, 4], 0.31, 0.68, 1],
+  "Progressive Rock": [[2, 3, 2, 4, 3], [1, 2, -1, 3], 0.12, 0.92, 1],
+  Experimental: [[3, 5, 1, 4, 7], [-2, 3, -3, 1], 0.29, 0.61, -1],
+};
+export const moods = {
+  "По жанру": [],
+  Героическая: [0, 2, 4, 5, 4, 2, 1, 0],
+  Эпическая: [0, 4, 3, 4, 6, 7, 4, 2],
+  Печальная: [4, 3, 2, 1, 2, 1, 0, 0],
+  Зловещая: [0, 1, 0, 3, 1, 0, -1, 0],
+  Таинственная: [0, 2, 1, 4, 3, 1, 2, 0],
+  Славянская: [0, 1, 2, 4, 3, 2, 1, 0],
+  Скандинавская: [0, 4, 5, 4, 2, 3, 1, 0],
+  Восточная: [0, 1, 2, 1, 0, 3, 2, 1],
+  Японская: [0, 1, 3, 4, 6, 4, 3, 1],
+  Неоклассическая: [0, 2, 4, 7, 6, 4, 2, 1],
+  "Джаз-фьюжн": [0, 2, 4, 6, 5, 3, 1, 2],
+  Космическая: [0, 4, 6, 7, 4, 6, 3, 2],
+  Трагическая: [7, 6, 5, 4, 2, 3, 1, 0],
+  Торжественная: [0, 0, 2, 4, 7, 4, 4, 2],
+};
+export const suggestedScale = {
+  Восточная: "Phrygian Dominant",
+  Неоклассическая: "Harmonic Minor",
+  Японская: "Pentatonic",
+  "Джаз-фьюжн": "Dorian",
+  Зловещая: "Phrygian",
+  Космическая: "Lydian",
+  Торжественная: "Major",
+  Славянская: "Minor",
+  Печальная: "Minor",
+  Героическая: "Minor",
+  Скандинавская: "Dorian",
+  Трагическая: "Harmonic Minor",
+  Эпическая: "Minor",
+  Таинственная: "Hungarian Minor",
+};
+export type Cell = {
+  pos: number[];
+  steps: number[];
+  chord: boolean[];
+  score: number;
+  features: number[];
+};
+export type Taste = { weight: number[]; count: number };
+const mean = (a: number[]) =>
+  a.reduce((x, y) => x + y, 0) / Math.max(1, a.length);
+const gap = (a: number, b: number) => Math.abs(a - b);
+export function contour(style: string, seed: number, mood = "По жанру") {
+  const r = rand(seed),
+    [_, intervals, , , dir] = grammar[style];
+  const moving = moods[mood] as number[];
+  if (moving?.length) return moving.slice();
+  const notes = [0],
+    top = dir > 0 ? 4 : 2;
+  for (let j = 1; j < 7; j++) {
+    let prev = notes.at(-1),
+      delta = intervals[Math.floor(r() * intervals.length)];
+    if (j === 1) delta = dir * (r() < 0.5 ? 1 : 2);
+    if (j === 4) delta = top - prev;
+    if (j >= 5) delta = prev > 1 ? -1 : prev < 0 ? 1 : 0;
+    notes.push(clamp(prev + delta, -2, 6));
+  }
+  return notes.concat(0);
+}
+
+// Generate a population of two-bar phrases. Keep a second generation of
+// recombinations, then return three distinct high-ranking choices.
+export function audition(
+  s: Section,
+  taste?: Taste,
+  parent?: Cell,
+  mate?: Cell,
+): Cell[] {
+  const len = bar(s.meter),
+    seed = s.seed + 7919 * s.rev[0],
+    r = rand(seed ^ 0x51f70);
+  const pick = <T>(a: T[]) => a[Math.floor(r() * a.length)];
+  const [complex, agg, mel, speed, dense, rest, rep, sync, chords, range] =
+    s.params[0].map((x) => x / 100);
+  const sticky = (s.catchiness ?? 76) / 100,
+    main = grammar[s.style],
+    other = grammar[s.blend] || main;
+  const mode = s.mode[0] || (s.kind === "Breakdown" ? 4 : styles[s.style][0]);
+  const unit = mode === 6 ? 160 : 120;
+  const pedal = clamp(main[2] * 0.7 + other[2] * 0.3 + (0.55 - mel) * 0.6);
+  const space = (s.lyrics && s.on[6]) || s.kind === "Solo";
+  const factor =
+    (speed < 0.32 ? 2 : speed > 0.83 ? 0.67 : 1) * (space ? 1.4 : 1);
+  const melodic =
+    s.mood && s.mood !== "По жанру" ? contour(s.style, seed, s.mood) : s.motif;
+  const population: Cell[] = [];
+  function rate(pos: number[], steps: number[], chord: boolean[]) {
+    let n = pos.length,
+      leaps = steps
+        .slice(1)
+        .map((d, j) => gap(degree(s, d), degree(s, steps[j])));
+    let anchor = steps.filter((d) => d === 0).length / n;
+    let off = pos.filter((t) => t % 240 !== 0).length / n;
+    let density = (n * unit) / (2 * len);
+    let motion = mean(leaps) / 7;
+    let features = [
+      density,
+      anchor,
+      off,
+      motion,
+      chord.filter(Boolean).length / n,
+    ];
+    let target = clamp(
+      (0.9 + dense * 0.6 - rest) / (factor * mean(main[0])),
+      0.08,
+      1,
+    );
+    let repeated =
+      pos.filter((t) => t < len && pos.includes(t + len)).length /
+      Math.max(1, pos.filter((t) => t < len).length);
+    let stress = pos.filter((t) => t % 480 === 0).length / n;
+    let resolution = gap(steps.at(-1), 0);
+    let score =
+      100 -
+      19 * gap(density, target) -
+      18 * gap(anchor, pedal) -
+      10 * gap(off, mode === 3 || mode === 8 ? 0.35 + 0.25 * sync : 0.21) -
+      13 * gap(repeated, (sticky + rep) * 0.5) -
+      8 * gap(stress, mode === 3 ? 0.28 : 0.5) -
+      10 * gap(motion, mel * 0.52) -
+      (18 * leaps.filter((v) => v > 8).length) / n -
+      2 * resolution -
+      8 * gap(features[4], chords * 0.45) -
+      (new Set(steps).size < 2 && n > 2 ? 14 : 0);
+    if (taste)
+      score += features.reduce(
+        (sum, v, j) => sum + (v - 0.4) * (taste.weight[j] || 0) * 6,
+        0,
+      );
+    population.push({
+      pos,
+      steps,
+      chord,
+      score: Math.round(clamp(score, 0, 100)),
+      features,
+    });
+  }
+  for (let trial = 0; trial < 80; trial++) {
+    let pos: number[] = [],
+      steps: number[] = [],
+      chord: boolean[] = [];
+    const shape = melodic.slice();
+    if (trial % 3) shape[pick([1, 2, 3, 5])] += pick([-1, 1]);
+    const pulse = pick([3, 5, 7]),
+      shift = pick([0, 1, 2]);
+    for (let b = 0; b < 2; b++) {
+      let t = 0,
+        j = 0;
+      while (t < len) {
+        const strong = t % 480 === 0,
+          profile = r() < 0.32 ? other : main;
+        let wait = pick(profile[0]);
+        if (mode === 1) wait = (j + shift) % 3 === 0 ? 2 : 1;
+        if (mode === 2) wait = 1;
+        if (mode === 4)
+          wait = s.style === "Doom Metal" ? pick(profile[0]) : pick([4, 6, 8]);
+        if (mode === 5) wait = pick([2, 2, 4]);
+        if (mode === 7 && s.style === "Industrial Metal")
+          wait = j % 4 === 3 ? 4 : 2;
+        if (mode === 8) wait = j % 3 === 0 ? pulse - 2 : 1;
+        if (mode === 3 && r() < sync) wait = pick([3, 5]);
+        if (mode === 6 && s.style === "Folk Metal") wait = pick([1, 1, 2, 3]);
+        if (r() < rest + 0.45 * (1 - dense)) wait += pick([1, 2]);
+        let dt = Math.max(unit, Math.round(wait * factor) * unit);
+        if (j === 0 || strong || r() < dense + 0.23) {
+          let idx = (j + b * 2) % 8,
+            d = shape[idx];
+          if (mode === 2) d = shape[Math.floor(j / 3) % 8];
+          if (mode === 5) d = [0, 2, 4, 7, 4, 2][j % 6];
+          else if (
+            j === 0 ||
+            (!strong && r() < pedal) ||
+            (mode === 7 && j % 2 === 0)
+          )
+            d = 0;
+          if (j > 0 && b === 1 && t + dt >= len && mode !== 5)
+            d = pick([0, 1, -1]);
+          pos.push(t + len * b);
+          steps.push(d);
+          chord.push(
+            mode !== 5 &&
+              (strong || dt >= 480) &&
+              r() < chords * (0.7 + agg * 0.45),
+          );
+        }
+        t += dt;
+        j++;
+      }
+    }
+    if (parent) {
+      pos = parent.pos.slice();
+      chord = parent.chord.slice();
+      steps = pos.map((t, j) =>
+        mate
+          ? mate.steps[Math.floor((j * mate.steps.length) / pos.length)]
+          : t < len
+            ? parent.steps[j]
+            : r() < 0.48
+              ? parent.steps[j]
+              : pick(shape),
+      );
+      if (!mate && steps.length > 1)
+        steps[steps.length - 1] = parent.steps.at(-1) === 1 ? 0 : 1;
+    } else if (r() < (sticky + rep) * 0.5) {
+      const split = pos.indexOf(len);
+      let a = pos.slice(0, split),
+        d = steps.slice(0, split),
+        c = chord.slice(0, split);
+      pos = a.concat(a.map((t) => t + len));
+      steps = d.concat(
+        d.map((v, j) =>
+          j === 0
+            ? 0
+            : j === d.length - 1
+              ? 1
+              : j > d.length * 0.5 && r() < complex
+                ? pick(shape)
+                : v,
+        ),
+      );
+      chord = c.concat(c);
+    }
+    rate(pos, steps, chord);
+  }
+  population.sort((a, b) => b.score - a.score);
+  for (let k = 0; k < 20; k++) {
+    const a = pick(population.slice(0, 12)),
+      b = pick(population.slice(0, 12));
+    rate(
+      a.pos,
+      a.pos.map((t, j) =>
+        t < len
+          ? a.steps[j]
+          : b.steps[Math.floor((j * b.steps.length) / a.pos.length)],
+      ),
+      a.chord,
+    );
+  }
+  // Diversity penalty prevents three winners differing only on the last note.
+  const winners: Cell[] = [];
+  const signature = (c: Cell) =>
+    c.pos.map((v, j) => v + "/" + c.steps[j]).join(",");
+  const unique = [
+    ...new Map(population.map((c) => [signature(c), c])).values(),
+  ];
+  function rank(a: Cell) {
+    let similarity = 0;
+    for (const b of winners) {
+      let common = 0;
+      a.pos.forEach((v, j) => {
+        let k = b.pos.indexOf(v);
+        if (k >= 0) common += a.steps[j] === b.steps[k] ? 1 : 0.45;
+      });
+      similarity = Math.max(
+        similarity,
+        common / Math.max(a.pos.length, b.pos.length),
+      );
+    }
+    return a.score - 18 * similarity;
+  }
+  while (winners.length < 3 && unique.length) {
+    let best = unique.reduce((a, b) => (rank(a) >= rank(b) ? a : b));
+    winners.push(best);
+    unique.splice(unique.indexOf(best), 1);
+  }
+  return winners;
+}
+export function rhythm(s: Section, cell: Cell): Note[] {
+  const r = rand(s.seed + s.rev[0] * 313),
+    len = bar(s.meter),
+    floor = tunings[s.tuning],
+    root = floor + ((s.key - (floor % 12) + 12) % 12);
+  const [
+    complex,
+    agg,
+    mel,
+    speed,
+    dense,
+    rest,
+    repeat,
+    sync,
+    chords,
+    range,
+    human,
+  ] = s.params[0].map((v) => v / 100);
+  const result: Note[] = [];
+  const release = grammar[s.style][3],
+    sticky = (s.catchiness ?? 76) / 100;
+  for (let b = 0; b < s.bars; b++) {
+    const last = b === s.bars - 1,
+      answer = b % 2,
+      turn = b % 4 === 3,
+      contrast = b % 8 === 6;
+    const c = s.kind === "Outro" && last ? 0 : s.chords[b % s.chords.length];
+    for (let j = 0; j < cell.pos.length; j++) {
+      let t = cell.pos[j] - answer * len;
+      if (t < 0 || t >= len) continue;
+      if (s.kind === "Outro" && last && t) continue;
+      let next = Math.min(len, (cell.pos[j + 1] ?? 2 * len) - answer * len);
+      let d = cell.steps[j];
+      if (contrast && t > 0 && r() > sticky * 0.7) d = s.motif[(j + 3) % 8];
+      if (turn && next === len) d = last ? 0 : 1;
+      if (t && b >= 2 && r() < (1 - repeat) * (1 - sticky) * 0.6)
+        d += r() < 0.5 ? -1 : 1;
+      let note = root + degree(s, c + d);
+      // A descending neighbour below the open string would jump up an octave.
+      // Reflect it at the tuning boundary for a stepwise response.
+      if (note < floor && c === 0 && d < 0) note = root + degree(s, -d);
+
+      while (note > floor + 12 + range * 15) note -= 12;
+      while (note < floor) note += 12;
+      if (
+        !last &&
+        turn &&
+        next === len &&
+        [
+          "Thrash Metal",
+          "Death Metal",
+          "Technical Metal",
+          "Experimental",
+        ].includes(s.style) &&
+        complex > 0.45
+      ) {
+        note = root + degree(s, s.chords[(b + 1) % s.chords.length]) - 1;
+        if (note < floor) note += 12;
+      }
+      const accented = t % 480 === 0 || cell.chord[j] || next - t >= 360;
+      const mute = d === 0 && t !== 0 && release < 0.9;
+      const offset = t ? Math.floor(human * r() * 14) : 0;
+      const span = s.kind === "Outro" && last ? len : next - t - offset;
+      const dur = Math.max(
+        1,
+        Math.floor(
+          span *
+            (mute ? release * (1 - 0.38 * agg) : accented ? 0.94 : release),
+        ),
+      );
+      const v = clamp(
+        Math.round(
+          (accented ? 103 : 82) * (s.energy * 0.004 + 0.63 + agg * 0.14) +
+            r() * 6,
+        ),
+        25,
+        125,
+      );
+      let x = {
+        t: b * len + t + offset,
+        d: dur,
+        n: note,
+        i: 0,
+        v,
+        a: mute ? "mute" : s.mode[0] === 2 ? "tremolo" : "open",
+      };
+      result.push(x);
+      if (cell.chord[j] || (s.kind === "Outro" && last))
+        result.push({ ...x, n: note + 7, v: v - 12, a: "fifth" });
+    }
+  }
+  return result;
+}
+
+// Pick a nearby scale or chord tone by balancing contour with voice leading.
+export function follow(
+  s: Section,
+  c: number,
+  want: number,
+  prev: number,
+  strong: boolean,
+  low: number,
+  high: number,
+) {
+  const pool: number[] = [];
+  const l = scales[s.scale].length;
+  for (let k = 0; k < l; k++)
+    if (!strong || [0, 2, 4].includes(k)) {
+      for (let n = s.key + degree(s, c + k); n <= high; n += 12)
+        if (n >= low) pool.push(n);
+    }
+  const cost = (n: number) =>
+    gap(n, want) + 0.65 * gap(n, prev) + Math.max(0, gap(n, prev) - 5) * 1.8;
+  return pool.sort((a, b) => cost(a) - cost(b))[0] ?? prev;
+}

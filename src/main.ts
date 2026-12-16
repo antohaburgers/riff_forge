@@ -257,6 +257,7 @@ async function demo(i: number) {
         "Turning the gears of the sky\nSteel wings are learning to fly",
         "Static beneath my skin\nDigital ghosts come in",
       ][i];
+    if (a.kind === "Chorus") a.on[5] = false;
     if (a.kind === "Chorus")
       a.lyrics = [
         "Байка́л, подними́ волну́!\nМы идём сквозь огонь и тьму́!",
@@ -282,11 +283,14 @@ function balance() {
   if (!master) return;
   master.gain.value = p.master / 100;
   buses.forEach(({ g, pan }, i) => {
-    g.gain.value = preview
-      ? [6, 7].includes(i)
-        ? p.mix[i].gain / 100
-        : 0
-      : level(p, i);
+    g.gain.value =
+      tab === 4
+        ? [0.78, 0, 0.9, 0.98][i] || 0
+        : preview
+          ? [6, 7].includes(i)
+            ? p.mix[i].gain / 100
+            : 0
+          : level(p, i);
     pan.pan.value = p.mix[i].pan / 100;
   });
 }
@@ -327,6 +331,11 @@ function stop() {
   sources.clear();
 }
 function pause() {
+  if (tab === 4) {
+    stop();
+    ui();
+    return;
+  }
   let a = timeline.find((a) => a.end > ctx.currentTime),
     pos = a ? Math.max(0, ctx.currentTime - a.start) : 0;
   stop();
@@ -338,10 +347,10 @@ document.addEventListener("visibilitychange", () => {
   if (document.hidden && playing) pause();
 });
 async function render(a: Section) {
-  return job({ s: a, mix: p.mix });
+  return job({ s: a, mix: tab === 4 ? project("").mix : p.mix });
 }
-async function play(voice = false, infinite = false) {
-  let offset = voice ? 0 : paused;
+async function play(voice = false, infinite = false, audition?: Section) {
+  let offset = voice || audition ? 0 : paused;
   stop();
   let run = token;
   preview = voice;
@@ -360,7 +369,7 @@ async function play(voice = false, infinite = false) {
   }
   let i = si,
     start = 0,
-    a = s(),
+    a = audition || s(),
     count = 0;
   tell("Синтез • " + a.kind, 12000);
   try {
@@ -391,7 +400,12 @@ async function play(voice = false, infinite = false) {
       start = end;
       offset = 0;
       count++;
-      if (voice || (!jam && !loop && i === p.sections.length - 1)) break;
+      if (
+        audition
+          ? !labLoop
+          : voice || (!jam && !loop && i === p.sections.length - 1)
+      )
+        break;
       while (
         run === token &&
         timeline.filter((t) => t.end > ctx.currentTime).length >= 2
@@ -405,7 +419,7 @@ async function play(voice = false, infinite = false) {
         a.kind = ["Verse", "Breakdown", "Solo", "Chorus"][count % 4];
         a.on[5] = a.kind === "Solo";
         [a] = await job({ list: [a], ids: order });
-      } else if (!loop) a = p.sections[++i];
+      } else if (!audition && !loop) a = p.sections[++i];
     }
     while (run === token && ctx.currentTime < start)
       await new Promise((r) => setTimeout(r, 70));
@@ -436,6 +450,13 @@ function progress() {
         roll.scrollLeft = Math.max(0, col.offsetLeft - 185);
     }
     let pos = t ? Math.max(0, now - t.start) : paused;
+    if (tab === 4 && activeRiff()) {
+      if ($("#clock"))
+        $("#clock").textContent =
+          stamp(pos) + " / " + stamp(duration(activeRiff()));
+      requestAnimationFrame(progress);
+      return;
+    }
     if ($("#clock"))
       $("#clock").textContent =
         stamp(before(where) + pos) + " / " + stamp(length());
@@ -538,7 +559,7 @@ ${tracks.map((n, i) => `<div class="sticky tr" style="--c:${colors[i]}">${btn("t
 function waves() {
   document.querySelectorAll<HTMLCanvasElement>("canvas").forEach((c) => {
     let [j, i] = c.dataset.wave.split(":").map(Number),
-      a = p.sections[j],
+      a = j === -1 ? activeRiff() : p.sections[j],
       notes = a.notes[i],
       w = (c.width = c.clientWidth * 2),
       h = (c.height = c.clientHeight * 2),
@@ -566,19 +587,224 @@ function waves() {
   });
 }
 window.onresize = waves;
+import { newLab, fromRiff, vote } from "./lab.ts";
+import { moods, suggestedScale, contour, type Taste } from "./phrases.ts";
+let draft: Section,
+  choices: Section[] = [],
+  choice = 0,
+  withBand = false,
+  labLoop = true,
+  labSeconds = 150;
+let tastes: Record<string, Taste> = {},
+  pins: Section[] = [],
+  ratings: Record<string, number> = {};
+const activeRiff = () => choices[choice];
+const taste = (): Taste => tastes[draft.style] ?? { weight: [], count: 0 };
+const keyOf = (a: Section) =>
+  JSON.stringify([a.style, a.key, a.scale, a.seed, a.cell.pos, a.cell.steps]);
+async function refreshLab(parent?: Section, mate?: Section) {
+  stop();
+  let list = await job({
+    lab: draft,
+    taste: taste(),
+    parent: parent?.cell,
+    mate: mate?.cell,
+  });
+  choices = list;
+  choice = 0;
+  ui();
+}
+function labView() {
+  const a = activeRiff();
+  if (!a) return "<p>Подбор риффов…</p>";
+  const rated = ratings[keyOf(a)];
+  return `<header class="title"><div class="row"><h2>RIFF LAB</h2><small>100 кандидатов · ${taste().count} оценок</small></div>
+ <div class="row">${btn("labNew", "Dices", "Новые риффы", "primary")}${btn("labBuild", "Sparkles", "Build Song", "green")}</div></header>
+ <div class="labSettings">${select("lab:style", draft.style, Object.keys(styles))}${select("lab:mood", draft.mood, Object.keys(moods))}${select("lab:bars", String(draft.bars), ["2", "4", "8", "16"])}${select("lab:meter", draft.meter, Array.from(new Set([...meters, draft.meter])))}${field("Цепкость", range("lab:catchiness", draft.catchiness))}</div>
+ <section class="panel labPanel"><div class="row wrap">${choices.map((v, j) => btn("labPick:" + j, "Play", String.fromCharCode(65 + j) + " · " + v.cell.score, j === choice ? "active" : "", "Слушать вариант " + (j + 1))).join("")}<span></span>${btn("labBand", "Drum", withBand ? "С группой" : "Только гитара", withBand ? "active" : "")}${btn("labSimilar", "Shuffle", "Похожий")}${btn("labPin", "Heart", "Сохранить")}</div>
+ <canvas class="big" data-wave="-1:0"></canvas>
+ <div class="row wrap">${btn("labVote:1", "", "Нравится", rated === 1 ? "active" : "")}${btn("labVote:-1", "", "Мимо", rated === -1 ? "active" : "")}${btn("labReset", "RefreshCw", "", "", "Сбросить оценки жанра")}<span></span>${btn("labShelf", "FolderOpen", "Мои риффы · " + pins.length)}${btn("labOpen", "ArrowRight", "В студию")}</div></section>
+ <p>Число рядом с вариантом — оценка алгоритма из 100. Твои оценки влияют на следующий подбор в этом жанре. Сохрани два риффа, чтобы скрестить их.</p>
+ </article><footer>${btn(playing ? "stop" : "labPlay", playing ? "Square" : "Play", "", "primary")}${btn("labLoop", "Repeat", "", labLoop ? "active" : "")}<b id="clock"></b><span></span>${field("BPM", num("lab:bpm", a.bpm, 40, 300))}${select("lab:key", a.key, keys, true)}${select("lab:scale", a.scale, Object.keys(scales))}${select("lab:tuning", a.tuning, Object.keys(tunings))}</footer>`;
+}
+function listen() {
+  let a = structuredClone(activeRiff());
+  a.on = tracks.map((_, j) => j === 0 || (withBand && [2, 3].includes(j)));
+  play(false, false, a).catch(tell);
+}
+async function labAction(a: string, i: number) {
+  if (a === "labEnter") {
+    stop();
+    tab = 4;
+    if (!draft || !activeRiff()) {
+      draft = newLab(s(), random());
+      await refreshLab();
+    }
+    ui();
+    $("article").scrollTop = 0;
+    return;
+  }
+  const riff = activeRiff();
+  if (a === "labPlay") return listen();
+  if (a === "labPick") {
+    choice = i;
+    return listen();
+  }
+  if (a === "labBand") {
+    withBand = !withBand;
+    return listen();
+  }
+  if (a === "labLoop") {
+    labLoop = !labLoop;
+    ui();
+    return;
+  }
+  if (a === "labNew" || a === "labSimilar") {
+    draft.seed = random();
+    await refreshLab(a === "labSimilar" ? riff : undefined);
+    return;
+  }
+  if (a === "labVote" || a === "labReset") {
+    let k = keyOf(riff);
+    if (a === "labReset") {
+      delete tastes[draft.style];
+      for (let key of Object.keys(ratings))
+        if (JSON.parse(key)[0] === draft.style) delete ratings[key];
+    } else {
+      let before = ratings[k] || 0;
+      if (before === i) return;
+      let t = vote(taste(), riff.cell, i - before);
+      if (before) t.count--;
+      ratings[k] = i;
+      tastes[draft.style] = t;
+    }
+    await set("labRatings", { tastes, ratings });
+    ui();
+    return;
+  }
+  if (a === "labPin") {
+    if (!pins.some((x) => keyOf(x) === keyOf(riff))) {
+      pins.unshift(structuredClone(riff));
+      await set("labPins", pins);
+    }
+    tell("Сохранено в «Мои риффы»");
+    ui();
+    return;
+  }
+  if (a === "labShelf")
+    return modal(
+      "Мои риффы",
+      "<p>Для скрещивания выбери ритм текущего риффа и мелодию сохранённого. Подходит любой размер.</p>" +
+        pins
+          .map(
+            (x, j) =>
+              '<div class="row">' +
+              btn(
+                "labRecall:" + j,
+                "Play",
+                esc(x.style + " · " + x.seed),
+                "wide",
+              ) +
+              btn("labCross:" + j, "Shuffle", "Скрестить") +
+              btn("labForget:" + j, "Trash2") +
+              "</div>",
+          )
+          .join(""),
+    );
+  if (a === "labForget") {
+    pins.splice(i, 1);
+    await set("labPins", pins);
+    dialog.close();
+    ui();
+    return;
+  }
+  if (a === "labRecall") {
+    dialog.close();
+    draft = structuredClone(pins[i]);
+    choices = [structuredClone(draft)];
+    choice = 0;
+    listen();
+    return;
+  }
+  if (a === "labCross") {
+    dialog.close();
+    draft.seed = random();
+    await refreshLab(riff, pins[i]);
+    return;
+  }
+  if (a === "labBuild") {
+    stop();
+    ui();
+    return modal(
+      "Песня из риффа",
+      field(
+        "Примерная длина в секундах",
+        num("labSeconds", labSeconds, 60, 600),
+      ) +
+        '<p>Первый куплет сохранит выбранную гитару под замком. Остальные секции разовьют её тему.</p><textarea id="labText" placeholder="Текст для куплетов и припевов, если нужен"></textarea>' +
+        btn("labFinish", "Sparkles", "Создать песню", "primary"),
+    );
+  }
+  if (a === "labOpen" || a === "labFinish") {
+    stop();
+    await save();
+    let q = project("Riff " + riff.seed);
+    q.seed = riff.seed;
+    if (a === "labFinish") {
+      q = fromRiff(
+        riff,
+        labSeconds,
+        ($("dialog textarea") as HTMLTextAreaElement).value,
+      );
+      q.sections = await job({ list: q.sections, ids: order });
+      dialog.close();
+    } else {
+      q.sections = [structuredClone(riff)];
+      q.sections[0].on = tracks.map(
+        (_, j) => j === 0 || (withBand && [2, 3].includes(j)),
+      );
+    }
+    activate(q);
+    return;
+  }
+}
+async function labChange(k: string, v: any) {
+  let candidate = structuredClone(draft);
+  candidate[k] = typeof candidate[k] === "number" ? +v : v;
+  if (k === "mood" && suggestedScale[v]) candidate.scale = suggestedScale[v];
+  if (k === "style") {
+    candidate.blend = "";
+    candidate.mode = section(v).mode;
+  }
+  if (duration(candidate) > 100)
+    throw Error("Сократи рифф до 100 секунд или увеличь темп");
+  draft = candidate;
+  await refreshLab();
+}
+
 function ui() {
   if (!p) return;
   if ($("#roll")) scroll = $("#roll").scrollLeft;
   let a = s(),
     top = $("article")?.scrollTop || 0;
-  main.innerHTML = `<nav><strong>${icon("AudioLines")}RIFF <em>FORGE</em></strong>${labels.map((v, j) => btn("tab:" + j, "", v, tab === j ? "chosen" : "")).join("")}<span></span>${btn("projects", "FolderOpen") + btn("save", "Save") + btn("export", "Download")}</nav>
+  let nav = `<nav><strong>${icon("AudioLines")}RIFF <em>FORGE</em></strong>${btn("labEnter", "", "RIFF LAB", tab === 4 ? "chosen" : "labBtn")}${labels.map((v, j) => btn("tab:" + j, "", v, tab === j ? "chosen" : "")).join("")}<span></span>${tab === 4 ? btn("tab:0", "X") : btn("projects", "FolderOpen") + btn("save", "Save") + btn("export", "Download")}</nav>`;
+  if (tab === 4) {
+    main.innerHTML = nav + "<article>" + labView();
+    draw();
+    waves();
+    $("article").scrollTop = top;
+    return;
+  }
+  main.innerHTML =
+    nav +
+    `
 <article><header class="title"><div class="row">${btn("projects", "Disc3", esc(p.name), "name")}${btn("undo", "Undo2") + btn("redo", "Redo2")}</div><div class="row">${btn("jam", "Jam", jam ? "Save jam" : "Jam", jam ? "active" : "") + btn("song", "Sparkles", "Generate Song", "primary")}</div></header>
 <div class="bar row">${select(
-    "section",
-    si,
-    p.sections.map((a, j) => j + 1 + " · " + a.kind),
-    true,
-  )}${select("style", a.style, Object.keys(styles))}${btn("edit", "Settings2", a.meter + " · " + a.bars + " т.") + btn("duplicate", "Copy") + btn("more", "Ellipsis")}<span></span>${btn("band", "Dices", "Generate Band", "green")}</div>
+      "section",
+      si,
+      p.sections.map((a, j) => j + 1 + " · " + a.kind),
+      true,
+    )}${select("style", a.style, Object.keys(styles))}${btn("edit", "Settings2", a.meter + " · " + a.bars + " т.") + btn("duplicate", "Copy") + btn("more", "Ellipsis")}<span></span>${btn("band", "Dices", "Generate Band", "green")}</div>
 ${[song, instruments, vocals, mixer][tab]()}</article>
 <footer>${btn("home", "SkipBack") + btn(playing ? "pause" : "play", playing ? "Pause" : "Play", "", "primary") + btn("stop", "Square") + btn("loop", "Repeat", "", loop ? "active" : "")}<b id="clock"></b><span></span>${field("BPM", num("bpm", a.bpm, 40, 300)) + field("Key", select("key", a.key, keys, true)) + select("scale", a.scale, Object.keys(scales))}${btn("gen:" + (tab === 2 ? 6 : ti), "RefreshCw", tab === 2 ? "Vocals" : tracks[ti], "green quick", "Перегенерировать партию")}</footer>`;
   draw();
@@ -609,7 +835,7 @@ function edit() {
   let a = s();
   modal(
     "Секция " + (si + 1),
-    `<div class="grid">${field("Тип", select("kind", a.kind, parts)) + field("Такты", num("bars", a.bars, 1, 128)) + field("Темп", num("bpm", a.bpm, 40, 300)) + field("Размер", select("meter", a.meter, Array.from(new Set([...meters, a.meter])))) + field("Свой размер", entry("meter", a.meter)) + field("Энергия", range("energy", a.energy)) + field("Стиль", select("style", a.style, Object.keys(styles))) + field("Второй стиль", select("blend", a.blend, ["", ...Object.keys(styles)])) + field("Seed", num("seed", a.seed, 0, 2147483647)) + field("Ступени от 0", entry("chords", a.chords.join(" ")))}</div><p>Темп меняет длину звучания. Изменение размера, числа тактов, тональности или лада пересобирает свободные партии. Для других параметров нажмите Generate Band.</p><div class="row wrap">${tracks.map((x, i) => btn("on:" + i, ic[i], x, a.on[i] ? "active" : "")).join("")}</div><br>${btn("band", "Dices", "Generate Band", "primary")}`,
+    `<div class="grid">${field("Тип", select("kind", a.kind, parts)) + field("Такты", num("bars", a.bars, 1, 128)) + field("Темп", num("bpm", a.bpm, 40, 300)) + field("Размер", select("meter", a.meter, Array.from(new Set([...meters, a.meter])))) + field("Свой размер", entry("meter", a.meter)) + field("Характер", select("mood", a.mood || "По жанру", Object.keys(moods))) + field("Цепкость", range("catchiness", a.catchiness ?? 76)) + field("Энергия", range("energy", a.energy)) + field("Стиль", select("style", a.style, Object.keys(styles))) + field("Второй стиль", select("blend", a.blend, ["", ...Object.keys(styles)])) + field("Seed", num("seed", a.seed, 0, 2147483647)) + field("Ступени от 0", entry("chords", a.chords.join(" ")))}</div><p>Темп меняет длину звучания. Изменение размера, числа тактов, тональности или лада пересобирает свободные партии. Для других параметров нажмите Generate Band.</p><div class="row wrap">${tracks.map((x, i) => btn("on:" + i, ic[i], x, a.on[i] ? "active" : "")).join("")}</div><br>${btn("band", "Dices", "Generate Band", "primary")}`,
   );
 }
 async function projects() {
@@ -653,6 +879,8 @@ function songDialog() {
     seconds: 150,
     seed: random(),
     lyrics: s().lyrics,
+    mood: s().mood || "По жанру",
+    catchiness: s().catchiness ?? 76,
   };
   modal(
     "Generate Song",
@@ -665,6 +893,11 @@ function songDialog() {
         "Второй стиль",
         select("o:blend", songOptions.blend, ["", ...Object.keys(styles)]),
       ) +
+      field(
+        "Характер",
+        select("o:mood", songOptions.mood, Object.keys(moods)),
+      ) +
+      field("Цепкость", range("o:catchiness", songOptions.catchiness)) +
       field("Секунды", num("o:seconds", 150, 5, 600)) +
       field("BPM", num("o:bpm", s().bpm, 40, 300)) +
       field("Seed", num("o:seed", songOptions.seed, 0, 2147483647)) +
@@ -783,6 +1016,7 @@ async function action(str: string) {
   let [a, arg, extra] = str.split(":"),
     i = Number(arg),
     z = s();
+  if (a.startsWith("lab")) return labAction(a, i);
   if (a === "close") {
     dialog.close();
     ui();
@@ -830,6 +1064,7 @@ async function action(str: string) {
     return;
   }
   if (a === "tab") {
+    if (tab === 4) stop();
     tab = i;
     ui();
     $("article").scrollTop = 0;
@@ -1041,6 +1276,12 @@ async function action(str: string) {
       z.scale,
       z.meter,
     );
+    if (o.mood)
+      for (const part of list) {
+        part.mood = o.mood;
+        part.catchiness = o.catchiness;
+        part.motif = contour(part.style, q.seed, part.mood);
+      }
     q.sections = await job({ list, ids: order });
     q.mix[4].program = [89, 48, 4, 81, 18, 87, 11, 110, 52, 0][list[0].mode[4]];
     activate(q);
@@ -1183,6 +1424,11 @@ document.onchange = (e) =>
       el.type === "number" || el.type === "range"
         ? clamp(Math.round(+el.value), +el.min, +el.max)
         : el.value;
+    if (f === "lab") return labChange(i, v);
+    if (f === "labSeconds") {
+      labSeconds = v;
+      return;
+    }
     if (f === "section") return action("section:" + v);
     if (f === "o") {
       songOptions[i] = v;
@@ -1233,6 +1479,9 @@ document.onchange = (e) =>
         )
       )
         throw Error("Укорочение обрежет заблокированную партию");
+      if (f === "style" || f === "mood") {
+        a.motif = contour(a.style, a.seed, a.mood);
+      }
       if (f === "style") {
         let q = section(v);
         for (let t of [3, 4]) if (!a.locked[t]) a.mode[t] = q.mode[t];
@@ -1244,6 +1493,8 @@ document.onchange = (e) =>
           "bars",
           "meter",
           "style",
+          "mood",
+          "catchiness",
           "tuning",
           "chords",
           "mode",
@@ -1294,6 +1545,12 @@ async function init() {
     bank = await job({ base, bank: custom });
   } catch {
     bank = await job({ base });
+  }
+  pins = (await get("labPins")) || [];
+  let prefs = await get("labRatings");
+  if (prefs) {
+    ratings = prefs.ratings;
+    tastes = prefs.tastes;
   }
   library = (await get("riffs")) || [];
   presets = (await get("presets")) || [];

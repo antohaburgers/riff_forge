@@ -1,3 +1,4 @@
+import { audition, contour, rhythm, follow, type Cell } from "./phrases.ts";
 import type { Syllable } from "./types";
 export const tracks = [
   "Rhythm Guitar",
@@ -224,7 +225,10 @@ export function section(style = "Folk Metal", seed = 42, kind = "Verse") {
     params: tracks.map(() => [55, 65, 58, 56, 70, 12, 76, 45, 46, 57, 18, 26]),
     notes: tracks.map(() => [] as Note[]),
     chords: [0, 5, 2, 6],
-    motif: [0, 2, 1, 0, 4, 3, 2, 1],
+    motif: contour(style, seed),
+    mood: "По жанру",
+    catchiness: 76,
+    cell: undefined as Cell | undefined,
   };
 }
 export type Section = ReturnType<typeof section>;
@@ -264,6 +268,12 @@ export function sungPitch(s: Section, i: number, n: number) {
 }
 export function generate(s: Section, i: number, sy: Syllable[] = []) {
   if (s.locked[i]) return;
+  if (i === 0) {
+    const cell = audition(s)[0];
+    s.cell = cell;
+    s.notes[0] = rhythm(s, cell);
+    return;
+  }
   const out: Note[] = [],
     r = rand(s.seed + i * 10031 + s.rev[i] * 7919),
     pick = <T>(a: T[]) => a[Math.floor(r() * a.length)],
@@ -286,19 +296,13 @@ export function generate(s: Section, i: number, sy: Syllable[] = []) {
     human,
     free,
   ] = s.params[i].map((x) => x / 100);
-  let [g, , , density, lyric, cycle] = styles[s.style];
-  if (s.blend) {
-    let a = styles[s.blend];
-    density = (density + a[3]) / 2;
-    lyric = (lyric + a[4]) / 2;
-    cycle = a[5];
-    if (i === 0 && r() < 0.5) g = a[0];
-  }
-  const power = s.energy / 100,
+  const cycle = styles[s.blend || s.style][5],
+    power = s.energy / 100,
     motif = s.motif,
     deg = (d: number) => degree(s, d),
-    pitch = (d: number) => root + deg(d),
-    groove = m || (s.kind === "Breakdown" ? 4 : g);
+    pitch = (d: number) => root + deg(d);
+  const singing = !!s.lyrics.trim() && s.on[6],
+    foreground = singing || s.on[5];
   const add = (
     time: number,
     n: number,
@@ -356,23 +360,22 @@ export function generate(s: Section, i: number, sy: Syllable[] = []) {
       let b = Math.floor(t / len),
         c = at(s, b),
         strong = y.nucleus.stress || t % 480 < 50;
-      let d =
-        m === 5
-          ? 0
-          : strong
-            ? pick([0, 2, 4])
-            : motif[(j + (s.rev[i] % 5)) % 8] +
-              (m === 3 ? pick([-1, 1, 2]) : 0);
-      if (m === 2) d += 2;
-      if (m === 6) d = strong ? 2 : 0;
-      let n = 48 + s.key + deg(c + d);
-      while (n > 67) n -= 12;
-      if (j && m !== 3) {
-        const prevNote = out[j - 1].n;
-        if (n - prevNote > 7 && n >= 60) n -= 12;
-        if (prevNote - n > 7 && n < 56) n += 12;
-      }
-      if (j === sy.length - 1) n = 48 + s.key;
+      const prevNote = out.at(-1)?.n ?? 48 + s.key;
+      const step = motif[(j + s.rev[i] * 2) % 8];
+      const home = 48 + s.key + (m === 2 ? 5 : 0);
+      let n = follow(
+        s,
+        c,
+        home +
+          deg(m === 5 ? 0 : m === 6 ? 2 : step) +
+          (m === 3 ? pick([-2, 2]) : 0),
+        prevNote,
+        !!strong,
+        46,
+        68,
+      );
+      if (j === sy.length - 1)
+        n = follow(s, c, 48 + s.key, prevNote, true, 46, 68);
       add(
         t,
         n,
@@ -401,34 +404,6 @@ export function generate(s: Section, i: number, sy: Syllable[] = []) {
         add(x.t + (m === 3 ? len * 0.33 : 0), n, x.d, 82, "sing", x.syl);
     }
   } else {
-    let step =
-      groove === 6 ? 160 : speed > 0.83 ? 80 : speed < 0.33 ? 240 : 120;
-    let pattern = Array.from({ length: Math.ceil(len / step) }, (_, j) => {
-      let a = j % cycle === 0 || j === 0,
-        hit = [
-          false,
-          j % 4 !== 1,
-          true,
-          j % cycle === 0 || j % cycle === 3 || r() < sync * 0.44,
-          j % 4 === 0,
-          true,
-          true,
-          j % 2 === 0 || r() < 0.42,
-          j % cycle === 0 || j % cycle === 2 || j % cycle === 5,
-        ][groove];
-      return {
-        hit:
-          a ||
-          (hit &&
-            r() <
-              clamp(
-                density * 0.63 + dense * 0.65 - rest + 0.2 * (power - 0.7),
-              )),
-        accent: a || (j % 4 === 0 && r() > sync),
-        d: motif[j % 8],
-        fifth: r() < chords,
-      };
-    });
     let drums = s.notes[3].filter((x) => x.n === 36);
     for (let b = 0; b < s.bars; b++) {
       let start = b * len,
@@ -439,59 +414,9 @@ export function generate(s: Section, i: number, sy: Syllable[] = []) {
         local = (x: Note) => x.t >= start && x.t < start + len,
         acc = riff.filter(local),
         tone = (k: number) => pitch(c + k);
-      if (i === 0) {
-        if (last && s.kind === "Outro") {
-          add(start, root, len * 0.94, 116);
-          add(start, root + 7, len * 0.94, 102, "fifth");
-          continue;
-        }
-        pattern.forEach(({ hit, accent, d, fifth }, j) => {
-          let off = j * step,
-            tail = fill && len - off <= 480;
-          if (
-            off >= len ||
-            (j &&
-              ((!hit && !tail) ||
-                r() < (1 - repeat) * 0.33 ||
-                (power < 0.45 && j % 2)))
-          )
-            return;
-          let k =
-            j === 0
-              ? 0
-              : groove === 5
-                ? [0, 2, 4, 7, 4, 2][j % 6]
-                : tail
-                  ? Math.floor((len - off) / step) % 5
-                  : r() < lyric * mel
-                    ? d
-                    : 0;
-          if (b % 2 && r() < complex * (1 - repeat + 0.1))
-            k += pick([-1, 1, 2]);
-          let n = groove === 7 && !accent ? root : tone(k);
-          if (tail && j === pattern.length - 1 && r() < complex)
-            n = pitch(at(s, b + 1)) - 1;
-          if (s.style === "Experimental" && r() < 0.13) n += 6;
-          while (n > low + 12 + range * 15) n -= 12;
-          while (n < low) n += 12;
-          const chord = accent && fifth && groove !== 5;
-          let dur = Math.min(
-            len - off,
-            step *
-              (groove === 4 ? 2.65 : accent ? 0.94 : 0.48 + 0.24 * (1 - agg)),
-          );
-          add(
-            start + off,
-            n,
-            dur,
-            accent ? 115 : 85,
-            accent ? "open" : groove === 2 ? "tremolo" : "mute",
-          );
-          if (chord) add(start + off, n + 7, dur, 91, "fifth");
-        });
-      }
       if (i === 1) {
         for (let x of s.notes[0].filter(local)) {
+          if (foreground && m >= 2 && x.v < 96) continue;
           if ((m > 1 && x.a === "fifth") || (m >= 6 && x.v < 90)) continue;
           let shift = [0, 0, 2, 3, 4, 7, 2, 4, 7][m],
             n = x.n;
@@ -514,14 +439,26 @@ export function generate(s: Section, i: number, sy: Syllable[] = []) {
             x.t + (m === 0 ? 6 + r() * 10 : 0),
             n,
             m >= 6 ? Math.min(300, x.d * 2) : x.d,
-            x.v * 0.94,
+            x.v * (foreground && m > 1 ? 0.66 : 0.94),
             x.a,
           );
         }
       }
       if (i === 3) {
         let kit = m;
-        add(start, fill ? 52 : 49, 200, b % 4 ? 72 : 113);
+        if (b % 4 === 0) add(start, 49, 200, kit === 9 ? 58 : 104);
+        // Follow accents even off the 16th-note grid, including triplets.
+        const attacks = acc.filter((x) => x.v >= 86 && x.t > start + 50);
+        if ([0, 3, 5, 6, 7, 8].includes(kit))
+          for (let x of attacks) {
+            let off = x.t - start;
+            if (
+              (kit === 6 || kit === 7 || r() < dense) &&
+              (!fill || off < len - 480) &&
+              !(kit === 0 && Math.abs(off - 960) < 24)
+            )
+              add(x.t, 36, 90, 104);
+          }
         for (let u = 0, j = 0; u < len; u += 120, j++) {
           let t = start + u,
             lock = acc.some((x) => Math.abs(t - x.t) < 26 && x.v > 83);
@@ -543,8 +480,7 @@ export function generate(s: Section, i: number, sy: Syllable[] = []) {
             kit === 1 ||
             (kit === 2 && j % 2 === 0) ||
             (kit === 4 && j % 4 === 0) ||
-            (kit === 7 && j % cycle === 0) ||
-            (lock && r() < dense) ||
+            (kit === 7 && !attacks.length && j % cycle === 0) ||
             (kit === 0 && j % 8 === 0)
           )
             add(t, 36, 95, j % 4 ? 99 : 117);
@@ -560,7 +496,7 @@ export function generate(s: Section, i: number, sy: Syllable[] = []) {
                     : j % 8 === 4
           )
             add(t, 38, 120, 115);
-          if (j % (kit === 6 ? 4 : 2) === 0)
+          if (j % (kit === 6 || kit === 3 || power < 0.5 ? 4 : 2) === 0)
             add(
               t,
               kit === 8 || kit === 5 ? 51 : j % 8 === 6 ? 46 : 42,
@@ -574,7 +510,7 @@ export function generate(s: Section, i: number, sy: Syllable[] = []) {
         let source = m === 2 ? drums.filter(local) : acc;
         if ([0, 2, 4].includes(m))
           for (let x of source) {
-            if (x.v < 83 && r() > dense) continue;
+            if (m !== 0 && x.v < 83 && r() > dense) continue;
             let n = m === 2 ? base : x.n;
             if (
               m === 4 ||
@@ -582,7 +518,7 @@ export function generate(s: Section, i: number, sy: Syllable[] = []) {
               (m === 0 && fill && r() < complex * free)
             )
               n = tone(pick([0, 0, 2, 4]));
-            add(x.t, Math.max(23, n - 12), x.d * 1.14, 108);
+            add(x.t, n < 35 ? n : n - 12, x.d * 1.14, 108);
           }
         else
           for (
@@ -605,71 +541,100 @@ export function generate(s: Section, i: number, sy: Syllable[] = []) {
           }
       }
       if (i === 4) {
-        let ar = [3, 5, 6, 7, 9].includes(m),
-          gap = ar
-            ? s.lyrics
-              ? 480
-              : m === 5
-                ? 120
-                : 240
-            : m === 2
-              ? 480
-              : len;
+        const busy = foreground || acc.length > len / 150;
+        const ar = [3, 5, 6, 7, 9].includes(m) && !busy;
+        const gap = ar ? (m === 5 ? 120 : 240) : !busy && m === 2 ? 480 : len;
+        const prev = out.slice(-3).map((n) => n.n);
+        const voicing = [0, 2, 4].map((d, j) => {
+          let n = tone(d) + 12;
+          while (n < 53) n += 12;
+          while (n > 77) n -= 12;
+          const prior = prev[j] ?? n;
+          return [n - 12, n, n + 12]
+            .filter((k) => k >= 51 && k <= 79)
+            .sort((a, b) => Math.abs(a - prior) - Math.abs(b - prior))[0];
+        });
         for (let u = 0, j = 0; u < len; u += gap, j++) {
-          let phrase =
-            m === 7
-              ? [0, 1, 2, 4, 3, 2, 1, 0]
-              : m === 6
-                ? motif.slice().reverse()
-                : [0, 2, 4, 7, 4, 2];
-          for (let k of ar
-            ? [phrase[(j + (b % 2) + s.rev[i] * 2) % phrase.length]]
-            : s.rev[i] % 2
-              ? [2, 4, 7]
-              : [0, 2, 4])
+          if (ar) {
+            let path =
+              m === 7
+                ? motif
+                : m === 6
+                  ? motif.slice().reverse()
+                  : [0, 2, 4, 7, 4, 2];
+            let d = path[(j + s.rev[i]) % path.length];
             add(
               start + u,
-              tone(k) + 12 + (m === 7 ? 12 : 0),
-              Math.min(len - u, gap * 0.93),
-              s.lyrics ? 56 : 75,
+              follow(s, c, tone(d) + 12, out.at(-1)?.n ?? 62, !j, 55, 80),
+              Math.min(len - u, gap * 0.87),
+              76,
             );
+          } else {
+            for (let n of new Set(busy ? voicing.slice(0, 2) : voicing))
+              add(start + u, n, Math.min(len - u, gap * 0.94), busy ? 48 : 68);
+          }
         }
       }
       if (i === 5) {
-        let p = b / Math.max(1, s.bars - 1),
-          fast = m === 1 || (p > 0.65 - complex * 0.48 && p < 0.92);
-        let gap = fast
-          ? speed > 0.7
-            ? 80
-            : b % 2
-              ? 120
-              : 160
-          : m === 2
-            ? 320
-            : 240;
+        const p = b / Math.max(1, s.bars - 1),
+          fast =
+            !singing &&
+            (m === 1 ||
+              (s.kind === "Solo" && p > 0.66 - complex * 0.43 && p < 0.9));
+        const gap =
+          singing || s.kind === "Intro" || s.kind === "Outro"
+            ? 480
+            : fast
+              ? speed > 0.7
+                ? 80
+                : b % 2
+                  ? 120
+                  : 160
+              : m === 2
+                ? 320
+                : 240;
+        const home = 60 + s.key;
         for (let u = 0, j = 0; u < len; u += gap, j++) {
+          if (singing && (b % 2 === 0 || u < len * 0.5) && s.bars > 1) continue;
           if (last && u >= len * 0.5) {
-            add(start + u, root + 24, len - u, 113, "vibrato");
+            add(
+              start + u,
+              follow(s, c, home, out.at(-1)?.n ?? home, true, 55, 86),
+              len - u,
+              107,
+              "vibrato",
+            );
             break;
           }
-          if (j && r() < rest + (1 - mel) * 0.12) continue;
+          if (
+            j &&
+            ((b % 2 === 1 && u > len * 0.77 && !fast) || r() < rest * 0.55)
+          )
+            continue;
           let k =
             m === 4
               ? [0, 2, 4, 7, 9, 7, 4, 2][j % 8]
               : fast
-                ? (j % 6) + Math.floor(j / 6) * 2
+                ? (j % 5) + Math.floor(j / 5) * 2
                 : motif[b % 2 ? 7 - (j % 8) : j % 8];
-          let n =
-            tone(k) +
-            12 +
-            (p > 0.6 ? 12 : 0) +
-            ((m === 3 || free > 0.7) && j % 6 === 5 ? -1 : 0);
-          while (n > 72 + range * 18) n -= 12;
+          let want = home + deg(k) + (p > 0.55 && p < 0.88 ? 7 : 0);
+          let prev = out.at(-1)?.n ?? home;
+          if (fast && want > 77 + range * 12) want -= 12;
+          let n = follow(
+            s,
+            c,
+            want,
+            prev,
+            j === 0 || u % 960 === 0,
+            55,
+            75 + range * 14,
+          );
+          if ((m === 3 || free > 0.78) && fast && j % 6 === 5) n--;
           add(
             start + u,
             n,
-            gap * (m === 2 ? 1.06 : 0.9),
-            fast ? 100 : 96,
+            Math.min(len - u, gap * (m === 2 ? 1 : 0.76 + mel * 0.21)),
+            singing ? 60 : 96,
             j === 0 ? "bend" : fast && j % 5 === 4 ? "slide" : "legato",
           );
         }
@@ -684,7 +649,17 @@ export function generate(s: Section, i: number, sy: Syllable[] = []) {
         );
     }
   }
-  s.notes[i] = out.sort((x, y) => x.t - y.t);
+  out.sort((x, y) => x.t - y.t);
+  // End sustained notes before a retrigger on the same MIDI channel.
+  if (i < 6) {
+    const held = new Map<number, Note>();
+    for (const n of out) {
+      const prev = held.get(n.n);
+      if (prev) prev.d = Math.max(1, Math.min(prev.d, n.t - prev.t - 2));
+      held.set(n.n, n);
+    }
+  }
+  s.notes[i] = out;
 }
 export const order = [0, 1, 3, 2, 4, 5, 6, 7, 8];
 export function arrange(
@@ -698,8 +673,7 @@ export function arrange(
   scale = "Minor",
   meter = "4/4",
 ) {
-  let r = rand(seed),
-    motif = [0, ...Array.from({ length: 6 }, () => Math.floor(r() * 5)), 0];
+  let motif = contour(style, seed);
   let seq =
     seconds < 20
       ? [9]
@@ -720,6 +694,20 @@ export function arrange(
       motif,
       energy: [42, 72, 80, 98, 59, 96, 94, 45, 58, 83][k],
     });
+    if ([1, 5, 9].includes(k))
+      s.chords = [
+        0,
+        0,
+        style === "Djent" || style === "Industrial Metal" ? 0 : 5,
+        6,
+      ];
+    if (k === 6) s.chords = [0, 5, 3, 4];
+    if (k === 2) s.chords = [3, 5, 6, 4];
+    if (k === 4) s.chords = [5, 3, 0, 4];
+    if (k === 5) {
+      s.on[4] = false;
+      s.chords = [0, 0, 0, 1];
+    }
     if (odd && [2, 4, 6].includes(k)) s.meter = meters[odd];
     if (k === 5) {
       s.bpm = Math.max(40, Math.round(bpm * 0.82));
@@ -736,6 +724,23 @@ export function arrange(
       s.seed = seed;
     }
     if (k === 6) s.mode[5] = 3;
+    if (
+      k === 3 &&
+      !lyrics &&
+      [
+        "Power Metal",
+        "Folk Metal",
+        "Melodic Death Metal",
+        "Symphonic Metal",
+      ].includes(style)
+    )
+      s.on[5] = true;
+    if (
+      k === 1 &&
+      ["Groove Metal", "Thrash Metal", "Djent", "Death Metal"].includes(style)
+    )
+      s.on[4] = false;
+    if (k === 9 && lyrics) s.on[5] = false;
     if ([1, 3, 9].includes(k)) s.lyrics = lyrics;
     if (lyrics && !/[а-яё]/i.test(lyrics)) s.lang = "EN";
     s.bars = Math.max(
