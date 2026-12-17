@@ -1,0 +1,10 @@
+Creative Commons Attribution-NonCommercial 4.0 International
+
+Copyright (c) 2026 Praveen Xavier
+
+The MidiGen code and model weights are licensed under the Creative Commons
+Attribution-NonCommercial 4.0 International licence to the extent Praveen Xavier
+holds rights in them.
+
+Licence text: https://creativecommons.org/licenses/by-nc/4.0/legalcode.en
+Plain-language summary: https://creativecommons.org/licenses/by-nc/4.0/

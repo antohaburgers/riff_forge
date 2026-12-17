@@ -3,10 +3,12 @@
   "version": "2.0.0",
   "description": "",
   "scripts": {
-    "build": "tsc --noEmit && vite build --base=./ && node cache.mjs",
+    "build": "tsc --noEmit && vite build --base=./ && node cache.mjs && npm run build:midigen",
     "dev": "vite",
     "test": "node --experimental-strip-types scripts/check.mjs",
-    "standalone": "npm run build && node scripts/standalone.mjs"
+    "standalone": "npm run build && node scripts/standalone.mjs",
+    "build:midigen": "vite build --config vite.midigen.config.js && node scripts/midigen/cache.mjs",
+    "dev:midigen": "vite --config vite.midigen.config.js"
   },
   "keywords": [],
   "author": "",
@@ -19,6 +21,7 @@
     "idb-keyval": "^6.3.0",
     "lucide": "^1.93.0",
     "midi-file": "^1.2.4",
+    "onnxruntime-web": "1.24.3",
     "prettier": "^3.10.3",
     "scribbletune": "5.5.5",
     "spessasynth_core": "^4.4.16",

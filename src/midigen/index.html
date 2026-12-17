@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111715">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="apple-touch-icon" href="./mark.svg">
+  <title>MidiGen Lab · RIFF FORGE</title>
+</head>
+<body>
+<main>
+  <header>
+    <a href="https://antohaburgers.github.io/riff_forge/">RIFF FORGE</a>
+    <h1>MidiGen Lab</h1>
+    <p>Продолжение музыкального мотива на вашем устройстве. При первом запуске браузер скачает 209 МБ весов.</p>
+  </header>
+  <form>
+    <label class="full">Начальный мотив
+      <input id="motif" value="52 55 57 59 57 55" aria-describedby="motif-hint" required>
+      <small id="motif-hint">Номера MIDI-нот через пробел. Длина шага ¼ секунды.</small>
+    </label>
+    <label>Инструмент мотива
+      <select id="instrument">
+        <option value="30">Гитара · дисторшн</option>
+        <option value="29">Гитара · овердрайв</option>
+        <option value="27">Гитара · чистая</option>
+        <option value="24">Гитара · нейлон</option>
+        <option value="25">Гитара · стальные струны</option>
+        <option value="33">Электробас</option>
+        <option value="0">Фортепиано</option>
+        <option value="46">Арфа</option>
+      </select>
+    </label>
+    <label>Новые ноты
+      <input id="count" type="number" min="1" max="1024" value="48" required>
+    </label>
+    <label>Temperature
+      <input id="temperature" type="number" min="0.01" max="3" step="0.01" value="1" required>
+    </label>
+    <label>Top P
+      <input id="topP" type="number" min="0.001" max="1" step="0.001" value="0.95" required>
+    </label>
+    <label>Seed
+      <input id="seed" type="number" min="0" max="4294967295" value="1337" required>
+    </label>
+    <label>Движок
+      <select id="backend">
+        <option value="auto">Авто</option>
+        <option value="wasm" selected>WASM</option>
+        <option value="webgpu">WebGPU · эксперимент</option>
+      </select>
+    </label>
+    <div class="actions full">
+      <button id="generate">Generate</button>
+      <button id="stop" type="button" disabled>Stop</button>
+      <button id="play" type="button" disabled>Прослушать</button>
+      <button id="download" type="button" disabled>Экспорт MIDI</button>
+    </div>
+  </form>
+  <section aria-label="Результат">
+    <p id="status" role="status">Готов к запуску.</p>
+    <dl>
+      <div><dt>Загрузка</dt><dd id="load">—</dd></div>
+      <div><dt>Генерация</dt><dd id="time">—</dd></div>
+      <div><dt>Новые ноты</dt><dd id="notes">0</dd></div>
+    </dl>
+    <small id="offline"></small>
+  </section>
+  <footer>MidiGen © 2026 Praveen Xavier. Адаптация для браузера. Только для некоммерческого использования.
+    <a href="https://github.com/8mind/midigen">Исходный код</a> ·
+    <a href="https://huggingface.co/dennis-xavier/MidiGen">Обученные веса</a> ·
+    <a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC 4.0</a> · <a href="./RIFF-FORGE-NOTICES.txt">Сторонние компоненты</a>
+  </footer>
+</main>
+<script type="module" src="./main.ts"></script>
+</body>
+</html>
