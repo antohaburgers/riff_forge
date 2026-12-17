@@ -226,6 +226,7 @@ function activate(q: Project, key = crypto.randomUUID() as string) {
   stop();
   whole = true;
   dirty.clear();
+  prepared.clear();
   p = q;
   projectId = key;
   si = ti = tab = scroll = 0;
@@ -233,6 +234,11 @@ function activate(q: Project, key = crypto.randomUUID() as string) {
   ahead = [];
   changed();
   ui();
+  if (
+    s().notes.some((notes, i) => s().on[i] && notes.length) &&
+    duration(s()) <= 12
+  )
+    prepareAudio(s()).catch(() => {});
 }
 async function demo(i: number) {
   let q = project(demos[i]),
@@ -500,7 +506,12 @@ function balance() {
   });
 }
 function audio() {
-  if (!ctx) {
+  if (!ctx || ctx.state === "closed" || String(ctx.state) === "interrupted") {
+    if (ctx) {
+      ctx.onstatechange = null;
+      ctx.close().catch(() => {});
+    }
+
     ctx = new AudioContext();
     master = ctx.createGain();
     let limiter = ctx.createWaveShaper();
@@ -515,10 +526,17 @@ function audio() {
       return { g, pan };
     });
     ctx.onstatechange = () => {
-      if (ctx.state !== "running" && playing) pause();
+      if (ctx.state !== "running" && playing && timeline.length) pause();
     };
   }
-  return ctx.resume();
+  // Unlock from the original tap, before any asynchronous worker request.
+  const resume = ctx.resume();
+  const pulse = ctx.createBufferSource();
+  pulse.buffer = ctx.createBuffer(1, 1, ctx.sampleRate);
+  pulse.connect(ctx.destination);
+  pulse.onended = () => pulse.disconnect();
+  pulse.start();
+  return resume;
 }
 function stop() {
   token++;
@@ -542,7 +560,7 @@ function pause() {
     return;
   }
   let a = timeline.find((a) => a.end > ctx.currentTime),
-    pos = a ? Math.max(0, ctx.currentTime - a.start) : 0;
+    pos = a ? Math.max(0, ctx.currentTime - a.start) : paused;
   stop();
   if (a) si = a.index;
   paused = pos;
@@ -554,6 +572,47 @@ document.addEventListener("visibilitychange", () => {
 async function render(a: Section) {
   return job({ s: a, mix: tab === 4 ? project("").mix : p.mix });
 }
+// Keep at most two short sections, including work in progress. This avoids
+// queueing the opening behind a long vocal render on pause / replay.
+const prepared = new Map<string, Promise<Float32Array[]>>();
+function prepareAudio(a: Section) {
+  const mix = tab === 4 ? project("").mix : p.mix;
+  const key = JSON.stringify([
+    a,
+    mix.map(({ gain, pan, mute, solo, ...fx }) => fx),
+  ]);
+  const hit = prepared.get(key);
+  if (hit) {
+    prepared.delete(key);
+    prepared.set(key, hit);
+    return hit;
+  }
+  const work = job({ s: a, mix, sparse: true });
+  const channels = a.notes.filter((v, i) => a.on[i] && v.length).length;
+  if (duration(a) * channels * 32000 * 4 <= 12 * 1024 * 1024) {
+    if (prepared.size >= 2) prepared.delete(prepared.keys().next().value);
+    prepared.set(key, work);
+    work.catch(() => {
+      if (prepared.get(key) === work) prepared.delete(key);
+    });
+  }
+  return work as Promise<Float32Array[]>;
+}
+function deadline<T>(task: Promise<T>, ms: number, message: string) {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(Error(message)), ms);
+    task.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}
 async function play(voice = false, infinite = false, audition?: Section) {
   let offset = voice || audition ? 0 : paused;
   stop();
@@ -562,13 +621,31 @@ async function play(voice = false, infinite = false, audition?: Section) {
   jam = infinite;
   playing = true;
   currentJam = null;
-  let ready = audio();
-  balance();
-  ui();
+  paused = offset;
   try {
-    await ready;
+    const ready = audio();
+    balance();
+    ui();
+    tell("Запуск аудио…", 5000);
+    await deadline(
+      ready,
+      4500,
+      "Не удалось включить звук. Нажмите Play ещё раз.",
+    );
+    if (run !== token) return;
+    if (ctx.state !== "running")
+      throw Error("Аудиосистема приостановлена. Нажмите Play ещё раз.");
   } catch (error) {
+    if (run !== token) return;
     stop();
+    paused = offset;
+    if (ctx) {
+      ctx.onstatechange = null;
+      ctx.close().catch(() => {});
+      ctx = undefined;
+      master = undefined;
+      buses = [];
+    }
     ui();
     throw error;
   }
@@ -576,15 +653,15 @@ async function play(voice = false, infinite = false, audition?: Section) {
     start = 0,
     a = audition || s(),
     count = 0;
-  tell("Синтез • " + a.kind, 12000);
+  tell("Синтез • " + a.kind, 30000);
   try {
     while (run === token) {
       const initial = versions(a).slice();
-      let pcm: Float32Array[] = await job({
-        s: a,
-        mix: tab === 4 ? project("").mix : p.mix,
-        sparse: true,
-      });
+      let pcm = await deadline(
+        prepareAudio(a),
+        30000,
+        "Синтез не ответил за 30 с. Откройте студию заново.",
+      );
       if (run !== token) return;
       if (count === 0) toast.hidden = true;
       if (start && start < ctx.currentTime) tell("Буферизация • " + a.kind);
@@ -630,6 +707,11 @@ async function play(voice = false, infinite = false, audition?: Section) {
     }
     while (run === token && ctx.currentTime < start)
       await new Promise((r) => setTimeout(r, 70));
+  } catch (error) {
+    if (run === token) {
+      prepared.clear();
+      throw error;
+    }
   } finally {
     if (run === token) {
       stop();
@@ -1156,6 +1238,7 @@ function upload(kind: string) {
       let data = await file.arrayBuffer();
       if (kind === "bank") {
         bank = await job({ base, bank: data });
+        prepared.clear();
         await set("bank", data);
         ui();
         tell("Загружен " + file.name);
@@ -1514,6 +1597,7 @@ async function action(str: string) {
   stop();
   if (a === "resetbank") {
     bank = await job({ base });
+    prepared.clear();
     await del("bank");
     ui();
     return;
