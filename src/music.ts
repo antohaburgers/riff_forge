@@ -1,3 +1,4 @@
+import { harmonize, phrase } from "./theory.ts";
 import { audition, contour, rhythm, follow, type Cell } from "./phrases.ts";
 import type { Syllable } from "./types";
 export const tracks = [
@@ -436,7 +437,14 @@ export function generate(s: Section, i: number, sy: Syllable[] = []) {
         add(x.t + (m === 3 ? len * 0.33 : 0), n, x.d, 82, "sing", x.syl);
     }
   } else {
-    let previousVoicing: number[] = [];
+    const harmony =
+      i === 4
+        ? harmonize(
+            Array.from({ length: s.bars }, (_, b) =>
+              [0, 2, 4].map((d) => pitch(at(s, b) + d)),
+            ),
+          )
+        : [];
     let drums = s.notes[3].filter((x) => x.n === 36);
     for (let b = 0; b < s.bars; b++) {
       let start = b * len,
@@ -595,25 +603,7 @@ export function generate(s: Section, i: number, sy: Syllable[] = []) {
         const busy = foreground || acc.length > len / 150;
         const ar = [3, 5, 6, 7, 9].includes(m) && !busy;
         const gap = ar ? (m === 5 ? 120 : 240) : !busy && m === 2 ? 480 : len;
-        // Try all close-position inversions, retaining voice identities
-        // even if the previous texture only played two of the voices.
-        const triad = [0, 2, 4].map((d) => tone(d) % 12);
-        const voicings: number[][] = [];
-        for (let bass = 51; bass <= 67; bass++) {
-          if (!triad.includes(bass % 12)) continue;
-          voicings.push(
-            triad
-              .map((pc) => bass + ((pc - (bass % 12) + 12) % 12))
-              .sort((a, b) => a - b),
-          );
-        }
-        const cost = (v: number[]) =>
-          v.reduce((sum, n, j) => {
-            const distance = Math.abs(n - (previousVoicing[j] ?? 57 + 4 * j));
-            return sum + distance + Math.max(0, distance - 4) * 2;
-          }, 0);
-        const voicing = voicings.sort((a, b) => cost(a) - cost(b))[0];
-        previousVoicing = voicing;
+        const voicing = harmony[b];
         for (let u = 0, j = 0; u < len; u += gap, j++) {
           if (ar) {
             let path =
@@ -625,7 +615,9 @@ export function generate(s: Section, i: number, sy: Syllable[] = []) {
             let d = path[(j + s.rev[i]) % path.length];
             add(
               start + u,
-              follow(s, c, tone(d) + 12, out.at(-1)?.n ?? 62, !j, 55, 80),
+              m === 3 || m === 5
+                ? voicing[[0, 1, 2, 1, 2, 0][(j + s.rev[i]) % 6]]
+                : follow(s, c, tone(d) + 12, out.at(-1)?.n ?? 62, !j, 55, 80),
               Math.min(len - u, gap * 0.87),
               76,
             );
@@ -654,7 +646,42 @@ export function generate(s: Section, i: number, sy: Syllable[] = []) {
                 ? 320
                 : 240;
         const home = 60 + s.key;
-        for (let u = 0, j = 0; u < len; u += gap, j++) {
+        // A, response, reprise, cadence. Faster subdivisions develop
+        // the theme; a short gap leaves room for the resolving note.
+        const unit = fast ? gap * 2 : gap === 240 ? 480 : gap;
+        const line = Array.from(
+          { length: Math.max(8, Math.ceil(len / unit) * 3) },
+          (_, j) => {
+            const k =
+              m === 4
+                ? [0, 2, 4, 7, 9, 7, 4, 2][j % 8]
+                : fast
+                  ? (j % 5) + (Math.floor(j / 5) % 3) * 2
+                  : b % 4 === 1
+                    ? motif[0] * 2 - motif[j % 8]
+                    : b % 4 === 3
+                      ? motif[7 - (j % 8)]
+                      : motif[j % 8];
+            return clamp(
+              home + deg(k) + (p > 0.55 && p < 0.88 ? 7 : 0),
+              48,
+              94,
+            );
+          },
+        );
+        const events = phrase(s.style, s.seed + s.rev[i], b, len, unit, line);
+        if (last) {
+          const endAt = Math.floor(len / 2);
+          while (events.length && events.at(-1).t >= endAt) events.pop();
+          if (events.length)
+            events.at(-1).d = Math.min(
+              events.at(-1).d,
+              endAt - events.at(-1).t,
+            );
+          events.push({ t: endAt, n: home, d: len - endAt });
+        }
+        for (const [j, event] of events.entries()) {
+          const u = event.t;
           if (singing && (b % 2 === 0 || u < len * 0.5) && s.bars > 1) continue;
           if (last && u >= len * 0.5) {
             add(
@@ -671,13 +698,12 @@ export function generate(s: Section, i: number, sy: Syllable[] = []) {
             ((b % 2 === 1 && u > len * 0.77 && !fast) || r() < rest * 0.55)
           )
             continue;
-          let k =
-            m === 4
-              ? [0, 2, 4, 7, 9, 7, 4, 2][j % 8]
-              : fast
-                ? (j % 5) + Math.floor(j / 5) * 2
-                : motif[b % 2 ? 7 - (j % 8) : j % 8];
-          let want = home + deg(k) + (p > 0.55 && p < 0.88 ? 7 : 0);
+          let want = event.n;
+          if (
+            singing &&
+            s.notes[6].some((n) => n.t <= start + u && n.t + n.d > start + u)
+          )
+            continue;
           let prev = out.at(-1)?.n ?? home;
           if (fast && want > 77 + range * 12) want -= 12;
           let n = follow(
@@ -693,7 +719,7 @@ export function generate(s: Section, i: number, sy: Syllable[] = []) {
           add(
             start + u,
             n,
-            Math.min(len - u, gap * (m === 2 ? 1 : 0.76 + mel * 0.21)),
+            Math.min(len - u, event.d * (m === 2 ? 1 : 0.76 + mel * 0.21)),
             singing ? 60 : 96,
             j === 0 ? "bend" : fast && j % 5 === 4 ? "slide" : "legato",
           );
@@ -721,7 +747,7 @@ export function generate(s: Section, i: number, sy: Syllable[] = []) {
   }
   s.notes[i] = out;
 }
-export const order = [0, 1, 3, 2, 4, 5, 6, 7, 8];
+export const order = [0, 1, 3, 2, 4, 6, 7, 5, 8];
 export function arrange(
   style: string,
   bpm: number,

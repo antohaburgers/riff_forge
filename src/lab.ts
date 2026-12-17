@@ -36,14 +36,16 @@ export function shortlist(
   const a = structuredClone(settings);
   a.motif = contour(a.style, a.seed, a.mood);
   a.chords = progression(a.style, a.seed);
-  return audition(a, taste, parent, mate).map((cell) => {
-    const part = structuredClone(a);
-    part.cell = cell;
-    part.notes[0] = rhythm(part, cell);
-    part.motif = hook(part);
-    for (let i of order.slice(1)) generate(part, i);
-    return part;
-  });
+  return rankBand(
+    audition(a, taste, parent, mate).map((cell) => {
+      const part = structuredClone(a);
+      part.cell = cell;
+      part.notes[0] = rhythm(part, cell);
+      part.motif = hook(part);
+      for (let i of order.slice(1)) generate(part, i);
+      return part;
+    }),
+  );
 }
 function hook(a: Section) {
   const shape = a.cell.steps.filter((v, j, arr) => j === 0 || v !== arr[j - 1]);
@@ -96,4 +98,75 @@ export function fromRiff(a: Section, seconds: number, lyrics: string): Project {
     }
   }
   return q;
+}
+
+// Compare sounding notes after transposition, articulation and humanization.
+// Ignore inactive parts. A dissonant passing note is fine; sustained clashes
+// on structural accents carry more weight than short off-beat notes.
+export function assess(s: Section) {
+  const len = bar(s.meter);
+  const guitar = s.notes[0].filter((x) => x.a !== "fifth");
+  const lead = s.on[5] && s.notes[5].length ? s.notes[5] : guitar;
+  const kicks = new Set(
+    (s.on[3] ? s.notes[3] : [])
+      .filter((n) => n.n === 36)
+      .map((n) => Math.round(n.t / 60)),
+  );
+  const accents = guitar.filter((n) => n.v >= 85);
+  const sync =
+    accents.filter((n) => kicks.has(Math.round(n.t / 60))).length /
+    Math.max(1, accents.length);
+  const byBeat = new Map<number, number[]>();
+  for (const [i, track] of s.notes.entries()) {
+    if (!s.on[i] || i === 3 || i === 8) continue;
+    for (const n of track) {
+      if (n.d < 100) continue;
+      for (
+        let beat = Math.ceil((n.t - 24) / 480);
+        beat * 480 < n.t + n.d - 40;
+        beat++
+      ) {
+        if (!byBeat.has(beat)) byBeat.set(beat, []);
+        byBeat.get(beat).push(n.n);
+      }
+    }
+  }
+  let clashes = 0;
+  for (const group of byBeat.values()) {
+    if (
+      group.some((n, i) =>
+        group.slice(i + 1).some((m) => [1, 11].includes(Math.abs(n - m) % 12)),
+      )
+    )
+      clashes++;
+  }
+  const attacks = new Set(guitar.map((x) => Math.round(x.t / 60)));
+  const call = guitar.filter((x) => x.t < len);
+  const recall =
+    call.filter((x) => attacks.has(Math.round((x.t + len) / 60))).length /
+    Math.max(1, call.length);
+  const peak = lead.reduce((a, b) => (a.n > b.n ? a : b), lead[0]);
+  const final = lead.at(-1);
+  const resolved = final && [0, 7].includes((final.n - s.key + 12) % 12);
+  const tense = [
+    "Death Metal",
+    "Technical Metal",
+    "Experimental",
+    "Black Metal",
+  ].includes(s.style);
+  const score =
+    0.76 * s.cell.score +
+    6 * sync +
+    5 * recall +
+    (resolved ? 4 : 0) +
+    (peak && peak.t > len * s.bars * 0.45 && peak.t < len * s.bars * 0.95
+      ? 3
+      : 0) +
+    6 -
+    ((tense ? 4 : 12) * clashes) / Math.max(1, byBeat.size);
+  return Math.round(clamp(score, 0, 100));
+}
+export function rankBand(parts: Section[]) {
+  for (const part of parts) part.cell.score = assess(part);
+  return parts.sort((a, b) => b.cell.score - a.cell.score);
 }

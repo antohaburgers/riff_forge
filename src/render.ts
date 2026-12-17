@@ -1,4 +1,5 @@
-import { shortlist } from "./lab.ts";
+import { audition, rhythm } from "./phrases.ts";
+import { shortlist, rankBand } from "./lab.ts";
 import { SoundBankLoader, SpessaSynthProcessor } from "spessasynth_core";
 import { gunzipSync } from "fflate";
 import { initChimera, call, chimeraModule } from "./chimera";
@@ -292,6 +293,22 @@ async function task(q: any) {
         part[part.length - 1].phraseEnd = true;
         sy.push(...part);
       }
+    }
+    if (
+      !q.mutate &&
+      !s.locked[0] &&
+      [0, 2, 3, 4, 5].every((i) => q.ids.includes(i))
+    ) {
+      const options = audition(s).map((cell) => {
+        const candidate = structuredClone(s);
+        candidate.cell = cell;
+        candidate.notes[0] = rhythm(candidate, cell);
+        for (const i of order.slice(1))
+          if (q.ids.includes(i)) generate(candidate, i, sy);
+        return candidate;
+      });
+      Object.assign(s, rankBand(options)[0]);
+      continue;
     }
     for (let i of order)
       if (q.ids.includes(i)) {

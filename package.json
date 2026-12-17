@@ -13,13 +13,17 @@
   "type": "module",
   "dependencies": {
     "@breezystack/lamejs": "^1.2.7",
+    "@tonaljs/voice-leading": "5.2.5",
+    "@tonaljs/voicing": "5.4.5",
     "fflate": "^0.8.4",
     "idb-keyval": "^6.3.0",
     "lucide": "^1.93.0",
     "midi-file": "^1.2.4",
     "prettier": "^3.10.3",
+    "scribbletune": "5.5.5",
     "spessasynth_core": "^4.4.16",
     "spessasynth_lib": "^4.4.13",
+    "tonal": "6.19.1",
     "typescript": "^5.9.3",
     "vite": "^7.3.8"
   }

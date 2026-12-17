@@ -1,4 +1,4 @@
-const key='riff-forge-ad9effc29a36'
-self.oninstall=e=>e.waitUntil(caches.open(key).then(c=>c.addAll(["./","./CMUDICT-LICENSE.txt","./NOTICES.txt","./TimGM6mb.sf2","./chimera.wasm","./cmudict.txt.gz","./index.html","./manifest.webmanifest","./mark.svg","./assets/index-DDahuA0z.css","./assets/index-gqoJjVhs.js","./assets/mp3-B9huNA9I.js","./assets/render-Ds1Bjg1S.js"])))
+const key='riff-forge-f2d28bd2c117'
+self.oninstall=e=>e.waitUntil(caches.open(key).then(c=>c.addAll(["./","./CMUDICT-LICENSE.txt","./NOTICES.txt","./TimGM6mb.sf2","./chimera.wasm","./cmudict.txt.gz","./index.html","./manifest.webmanifest","./mark.svg","./assets/index-BoRK6HrW.js","./assets/index-DDahuA0z.css","./assets/mp3-B9huNA9I.js","./assets/render-maBr8LE3.js"])))
 self.onactivate=e=>e.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith('riff-forge-')&&k!==key).map(k=>caches.delete(k)))).then(()=>self.clients.claim()))
 self.onfetch=e=>{if(e.request.url.startsWith(self.registration.scope))e.respondWith(caches.open(key).then(c=>c.match(e.request,{ignoreSearch:true})).then(x=>x||fetch(e.request)))}

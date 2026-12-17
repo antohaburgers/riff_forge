@@ -1,3 +1,4 @@
+import { gallops, melodyPath } from "./theory.ts";
 import {
   bar,
   clamp,
@@ -250,7 +251,17 @@ export function audition(
           const strong = t % 480 === 0,
             profile = r() < 0.32 ? other : main;
           let wait = pick(profile[0]);
-          if (mode === 1) wait = (j + shift) % 3 === 0 ? 2 : 1;
+          if (mode === 1) {
+            const gallop =
+              gallops[
+                shift === 2 && s.style === "Thrash Metal"
+                  ? 2
+                  : shift === 2
+                    ? 3
+                    : shift
+              ];
+            wait = gallop[j % gallop.length];
+          }
           if (mode === 2) wait = 1;
           if (mode === 4)
             wait =
@@ -395,6 +406,7 @@ export function rhythm(s: Section, cell: Cell): Note[] {
     !s.mode[0] &&
     s.kind !== "Breakdown" &&
     ["Melodic Death Metal", "Power Metal"].includes(s.style);
+  const treble: { index: number; want: number; choices: number[] }[] = [];
   const displaced = [3, 8].includes(s.mode[0] || styles[s.style][0]);
   for (let b = 0; b < s.bars; b++) {
     const last = b === s.bars - 1,
@@ -423,10 +435,20 @@ export function rhythm(s: Section, cell: Cell): Note[] {
         if (d) {
           // Keep the contour in a common register across chord changes.
           const want = root + degree(s, d);
-          note =
+          const degrees =
             t % 480 === 0
-              ? follow(s, c, want, want, true, root + 2, root + 16)
-              : want;
+              ? [0, 2, 4]
+              : Array.from({ length: scales[s.scale].length }, (_, i) => i);
+          const pitches = degrees.map((k) => (root + degree(s, c + k)) % 12);
+          const choices = Array.from(
+            { length: 15 },
+            (_, j) => root + 2 + j,
+          ).filter(
+            (n) => n <= floor + 12 + range * 15 && pitches.includes(n % 12),
+          );
+          if (choices.length)
+            treble.push({ index: result.length, want, choices });
+          note = want;
         }
       }
       // A descending neighbour below the open string would jump up an octave.
@@ -489,6 +511,11 @@ export function rhythm(s: Section, cell: Cell): Note[] {
         result.push({ ...x, n: note + 7, v: v - 12, a: "fifth" });
     }
   }
+  melodyPath(treble).forEach((n, j) => {
+    const i = treble[j].index;
+    result[i].n = n;
+    if (result[i + 1]?.a === "fifth") result[i + 1].n = n + 7;
+  });
   return result;
 }
 

@@ -139,3 +139,36 @@ for (let seed = 1; seed <= 12; seed++) {
 }
 assert(displaced > 0);
 console.log("Chord families, pedal tones and displaced kicks OK");
+import { harmonize, melodyPath, phrase } from "../src/theory.ts";
+const triads = [
+  [62, 65, 69],
+  [58, 62, 65],
+  [65, 69, 72],
+  [60, 64, 67],
+  [60, 62, 64],
+];
+const voices = harmonize(triads);
+const classes = (v) => v.map((n) => n % 12).sort((a, b) => a - b);
+assert.deepEqual(voices.map(classes), triads.map(classes));
+assert.deepEqual(
+  phrase("Folk Metal", 2, 0, 1920, 480, [60, 61, 62, 63, 64]).map((x) => x.t),
+  [0, 160, 320, 480, 960],
+);
+assert.deepEqual(
+  melodyPath([
+    { want: 60, choices: [60] },
+    { want: 67, choices: [62, 67] },
+    { want: 60, choices: [60] },
+  ]),
+  [60, 62, 60],
+);
+const solo = section("Progressive Metal", 100, "Solo");
+const [full] = await ask({ list: [structuredClone(solo)], ids: order });
+const saved = structuredClone(full.notes);
+full.rev[5]++;
+const [edit] = await ask({ list: [full], ids: [5] });
+for (const i of order) if (i !== 5) assert.deepEqual(edit.notes[i], saved[i]);
+assert.notDeepEqual(edit.notes[5], saved[5]);
+console.log(
+  "Tonal voicings, melodic path, Scribbletune timing and independent regeneration OK",
+);
