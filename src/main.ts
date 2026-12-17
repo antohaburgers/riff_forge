@@ -1248,7 +1248,7 @@ function ideaDialog() {
           try {
             if (data.type === "error") { terminateMidiGen(); throw Error(data.text); }
             const stats = data.stats;
-            lastEngineReport = `${stats.backend} · запуск ${(stats.loadMs/1000).toFixed(2)} с · фраза ${(stats.generationMs/1000).toFixed(2)} с · ${(stats.count*1000/Math.max(1,stats.generationMs)).toFixed(1)} событий/с`;
+            lastEngineReport = `${stats.backend === "gpufp16" ? "GPU FP16 · KV-кеш на GPU" : stats.backend} · запуск ${(stats.loadMs/1000).toFixed(2)} с · фраза ${(stats.generationMs/1000).toFixed(2)} с · ${(stats.count*1000/Math.max(1,stats.generationMs)).toFixed(1)} событий/с`;
             let phrase: Section;
             try {
               phrase = fitIdea(base, notes, n("repeats"));
@@ -1343,7 +1343,7 @@ function developmentDialog() {
 }
 
 function engineDialog() {
-  modal("AI ENGINE", `<label>Режим <select id="engine-mode"><option value="auto">Auto · ${appleMobile ? "CPU INT8 на iPhone/iPad" : "GPU FP32 → CPU INT8"}</option><option value="webgpu">GPU FP32 · гибрид</option><option value="int8">CPU INT8</option><option value="wasm">CPU FP32</option></select></label><p role="status">${esc(lastEngineReport)}</p>
+  modal("AI ENGINE", `<label>Режим <select id="engine-mode"><option value="auto">Auto · ${appleMobile ? "CPU INT8 на iPhone/iPad" : "GPU FP32 → CPU INT8"}</option><option value="gpufp16">GPU FP16 · эксперимент</option><option value="webgpu">GPU FP32 · гибрид</option><option value="int8">CPU INT8</option><option value="wasm">CPU FP32</option></select></label><p role="status">${esc(lastEngineReport)}</p>
     <div class="row wrap">${btn("engineCheck","Settings2","Проверить GPU") + btn("engineTest","Play","Тест генерации") + btn("engineUnload","X","Выгрузить") + btn("engineClear","Trash2","Очистить кеш модели")}</div>`);
   const mode = dialog.querySelector<HTMLSelectElement>("#engine-mode")!;
   mode.value = selectedBackend;

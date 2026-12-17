@@ -6,7 +6,7 @@ import wasmUrl from "onnxruntime-web/ort-wasm-simd-threaded.jsep.wasm?url";
 import moduleUrl from "onnxruntime-web/ort-wasm-simd-threaded.jsep.mjs?url";
 import { sampler, type Event } from "./events";
 
-export type Backend = "auto" | "wasm" | "webgpu" | "int8";
+export type Backend = "auto" | "wasm" | "webgpu" | "gpufp16" | "int8";
 export type Settings = {
   prompt: Event[];
   base: string;
@@ -83,31 +83,36 @@ async function load(request: Backend, graphUrls: string[], status: (text: string
     loaded = undefined;
   }
   let weights: Awaited<ReturnType<typeof weightBytes>> | undefined;
-  const gpu = (navigator as Navigator & { gpu?: { requestAdapter(): Promise<unknown> } }).gpu;
+  const gpu = (navigator as Navigator & { gpu?: { requestAdapter(): Promise<{ features: ReadonlySet<string> } | null> } }).gpu;
   const adapter = request !== "wasm" && request !== "int8" ? await gpu?.requestAdapter().catch(() => null) : null;
   const candidates: Exclude<Backend, "auto">[] = request === "auto" ? (adapter ? ["webgpu", "int8"] : ["int8"]) : [request];
+  if (request === "gpufp16" && !adapter?.features.has("shader-f16"))
+    throw Error("WebGPU shader-f16 недоступен в этом браузере. Выберите CPU INT8.");
   if (request === "webgpu" && !adapter) throw Error("WebGPU недоступен в этом браузере.");
   for (const backend of candidates) {
-    status(`Инициализирую модель · ${backend.toUpperCase()}`);
+    const label = backend === "gpufp16" ? "GPU FP16 · декодер ≈104 МБ" : backend.toUpperCase();
+    status(`Инициализирую модель · ${label}`);
     let decoder: Ort.InferenceSession | undefined;
     try {
-      const webgpu = backend === "webgpu";
+      const fp16 = backend === "gpufp16";
+      const webgpu = backend === "webgpu" || fp16;
       ort = webgpu ? await import("onnxruntime-web/all") : await import("onnxruntime-web/wasm");
       ort.env.wasm.numThreads = 1;
       ort.env.wasm.wasmPaths = {
         wasm: new URL(webgpu ? wasmUrl : cpuWasmUrl, self.location.href).href,
         mjs: new URL(webgpu ? moduleUrl : cpuModuleUrl, self.location.href).href,
       };
-      const compact = backend === "int8";
+      const compact = backend === "int8" || fp16;
       if (compact) weights = undefined;
       else weights ??= await weightBytes(status);
       const externalData = weights ? [{ path: "model.safetensors", data: weights.bytes }] : undefined;
-      const compactGraph = (name: string) => new URL(`../assets/midigen-v3-${name}-int8.onnx`, new URL(graphUrls[0]).pathname.includes("/midigen/") ? new URL("../", graphUrls[0]).href : graphUrls[0]).href;
-      decoder = await ort.InferenceSession.create(compact ? compactGraph("decoder") : graphUrls[0], {
-        externalData, executionProviders: backend === "webgpu" ? ["webgpu", "wasm"] : ["wasm"],
+      const compactGraph = (name: string, format: string) => new URL(`../assets/midigen-v3-${name}-${format}.onnx`, new URL(graphUrls[0]).pathname.includes("/midigen/") ? new URL("../", graphUrls[0]).href : graphUrls[0]).href;
+      decoder = await ort.InferenceSession.create(compact ? compactGraph("decoder", fp16 ? "fp16" : "int8") : graphUrls[0], {
+        externalData, executionProviders: webgpu ? ["webgpu", "wasm"] : ["wasm"],
+        preferredOutputLocation: fp16 ? { present: "gpu-buffer" } : undefined,
       });
-      if (backend === "webgpu") await checkWebGpu(decoder);
-      const heads = await ort.InferenceSession.create(compact ? compactGraph("heads") : graphUrls[1], {
+      if (webgpu) await checkWebGpu(decoder, fp16);
+      const heads = await ort.InferenceSession.create(compact ? compactGraph("heads", fp16 ? "fp32" : "int8") : graphUrls[1], {
         externalData, executionProviders: ["wasm"],
       });
       loaded = { decoder, heads, backend, cached: compact || Boolean(weights?.saved) };
@@ -129,7 +134,7 @@ function emptyCache(): Ort.Tensor {
   return new ort.Tensor("float32", new Float32Array(0), [16, 2, 1, 8, 0, 64]);
 }
 
-async function checkWebGpu(decoder: Ort.InferenceSession) {
+async function checkWebGpu(decoder: Ort.InferenceSession, gpuCache = false) {
   const device = await ort.env.webgpu.device as {
     pushErrorScope(type: "validation"): void;
     popErrorScope(): Promise<{ message: string } | null>;
@@ -142,6 +147,8 @@ async function checkWebGpu(decoder: Ort.InferenceSession) {
   try {
     const { hidden, present } = await decoder.run({ event, position, cache });
     try {
+      if (gpuCache && present.location !== "gpu-buffer")
+        throw Error("WebGPU не разместил KV-кеш на GPU.");
       const values = await hidden.getData() as Float32Array;
       if (!values.every(Number.isFinite) || !values.some(value => value !== 0))
         throw Error("WebGPU вернул некорректный результат.");

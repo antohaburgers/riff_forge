@@ -5,7 +5,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+import onnx
 import onnxruntime as ort
+from onnxconverter_common.float16 import convert_float_to_float16
 from onnxruntime.quantization import QuantType, quantize_dynamic
 
 source, output = map(Path, sys.argv[1:])
@@ -32,3 +34,16 @@ with tempfile.TemporaryDirectory() as directory:
                          extra_options={"MatMulConstBOnly": True})
         if name == "decoder" and target.stat().st_size > 65_000_000:
             raise ValueError("Decoder did not quantize to the expected size")
+
+        if name == "decoder":
+            fp16 = convert_float_to_float16(onnx.load(folded), keep_io_types=True)
+            # The converter changes inferred value types but leaves existing Cast targets behind.
+            types = {value.name: value.type.tensor_type.elem_type
+                     for value in [*fp16.graph.value_info, *fp16.graph.output]}
+            for node in fp16.graph.node:
+                if node.op_type == "Cast" and types.get(node.output[0]) == onnx.TensorProto.FLOAT16:
+                    next(attribute for attribute in node.attribute if attribute.name == "to").i = onnx.TensorProto.FLOAT16
+            onnx.checker.check_model(fp16, full_check=True)
+            onnx.save(fp16, output / "midigen-v3-decoder-fp16.onnx")
+        else:
+            shutil.copyfile(folded, output / "midigen-v3-heads-fp32.onnx")
