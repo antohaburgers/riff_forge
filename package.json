@@ -1,6 +1,6 @@
 {
   "name": "riff-forge",
-  "version": "2.2.0",
+  "version": "2.2.1",
   "description": "",
   "scripts": {
     "build": "tsc --noEmit && vite build --base=./ && node cache.mjs && npm run build:midigen",

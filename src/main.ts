@@ -1137,6 +1137,9 @@ let midiGenWorker: Worker | undefined;
 
 type Idea = { title: string; phrase: Section; program: number; source: "MidiGen" | "Arranger" | "MIDI" };
 let selectedBackend: Backend = "auto";
+const appleMobile = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+  (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const studioBackend = () => selectedBackend === "auto" && appleMobile ? "int8" : selectedBackend;
 let lastEngineReport = "Генерация ещё не запускалась.";
 
 function terminateMidiGen() {
@@ -1207,7 +1210,7 @@ function ideaDialog() {
     for (const name of ["listen","loop","accept","append","save","variation","continue"])
       btn(name).disabled = working || !current();
   };
-  function launch(mode: "new" | "variation" | "continue") {
+  function launch(mode: "new" | "variation" | "continue", retryShort = true) {
     if (working || !form.reportValidity()) return;
     stop();
     const values = new FormData(form);
@@ -1224,7 +1227,8 @@ function ideaDialog() {
     else base.notes[0] = [{ t:0, d:120, n:(program === 34 ? 36 : 48) + base.key, v:82, a:"normal", i:0 }];
     if (duration(base) * n("repeats") > 100) { status.textContent = "Фраза с повторами длиннее 100 секунд. Сократите число повторов или тактов."; return; }
     const settings = studioSettings(base, 0, program, Math.min(128, base.bars * n("density")), seed);
-    settings.backend = selectedBackend;
+    settings.backend = studioBackend();
+    settings.minNotes = Math.min(settings.count, Math.max(4, base.bars * 2));
     settings.temperature = n("temperature");
     if (mode === "variation") settings.prompt = settings.prompt.slice(0, 8);
     const notes: MidiGenEvent[] = [];
@@ -1242,11 +1246,17 @@ function ideaDialog() {
         if (data.type === "done" || data.type === "error") {
           working = false;
           try {
-            if (data.type === "error") throw Error(data.text);
+            if (data.type === "error") { terminateMidiGen(); throw Error(data.text); }
             const stats = data.stats;
             lastEngineReport = `${stats.backend} · запуск ${(stats.loadMs/1000).toFixed(2)} с · фраза ${(stats.generationMs/1000).toFixed(2)} с · ${(stats.count*1000/Math.max(1,stats.generationMs)).toFixed(1)} событий/с`;
-            if (!notes.length) throw Error("Модель завершила фразу без новых нот.");
-            const phrase = fitIdea(base, notes, n("repeats"));
+            let phrase: Section;
+            try {
+              phrase = fitIdea(base, notes, n("repeats"));
+            } catch (error) {
+              if (!retryShort) throw error;
+              launch(mode, false);
+              return;
+            }
             if (n("key") < 0) {
               const [{ key, scale }] = analyzePhrase(phrase.notes[0], phrase.meter).hypotheses;
               phrase.key = key;
@@ -1333,7 +1343,7 @@ function developmentDialog() {
 }
 
 function engineDialog() {
-  modal("AI ENGINE", `<label>Режим <select id="engine-mode"><option value="auto">Auto · GPU FP32 → CPU INT8</option><option value="webgpu">GPU FP32 · гибрид</option><option value="int8">CPU INT8</option><option value="wasm">CPU FP32</option></select></label><p role="status">${esc(lastEngineReport)}</p>
+  modal("AI ENGINE", `<label>Режим <select id="engine-mode"><option value="auto">Auto · ${appleMobile ? "CPU INT8 на iPhone/iPad" : "GPU FP32 → CPU INT8"}</option><option value="webgpu">GPU FP32 · гибрид</option><option value="int8">CPU INT8</option><option value="wasm">CPU FP32</option></select></label><p role="status">${esc(lastEngineReport)}</p>
     <div class="row wrap">${btn("engineCheck","Settings2","Проверить GPU") + btn("engineTest","Play","Тест генерации") + btn("engineUnload","X","Выгрузить") + btn("engineClear","Trash2","Очистить кеш модели")}</div>`);
   const mode = dialog.querySelector<HTMLSelectElement>("#engine-mode")!;
   mode.value = selectedBackend;
@@ -1413,7 +1423,7 @@ function openMidiGen(track: number) {
     }
     const values = new FormData(form);
     const settings = studioSettings(snapshot, track, program, Number(values.get("count")), Number(values.get("seed")));
-    settings.backend = selectedBackend;
+    settings.backend = studioBackend();
     events = [];
     working = true;
     status.textContent = "Запускаю MidiGen…";
@@ -1429,6 +1439,7 @@ function openMidiGen(track: number) {
         }
         if (data.type === "done" || data.type === "error") {
           working = false;
+          if (data.type === "error") terminateMidiGen();
           const { count, generationMs, ended } = data.stats || {};
           const bars = count ? appendGuitar(snapshot, track, events).bars - snapshot.bars : 0;
           const length = bars ? ` · секция +${bars} т.` : "";

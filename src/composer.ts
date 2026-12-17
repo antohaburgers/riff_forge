@@ -35,14 +35,21 @@ export function analyzePhrase(notes: Note[], meter: string) {
 export function fitIdea(section: Section, events: Event[], repeats: number) {
   const phraseTicks = section.bars * bar(section.meter);
   let time = 0;
-  const phrase = events.flatMap(([delta, , , pitch, length]) => {
+  const raw = events.flatMap(([delta, , , pitch, length]) => {
     time += seconds(delta);
-    const t = Math.round(time / sec(section));
-    if (t >= phraseTicks || pitch > 127) return [];
-    const d = Math.min(phraseTicks - t, Math.max(1, Math.round(seconds(length) / sec(section))));
-    return [{ t, d, n: pitch, v: 82, a: "normal", i: 0 }];
+    if (pitch > 127) return [];
+    return [{ time, duration: seconds(length), pitch }];
   });
-  if (!phrase.length) throw Error("В пределах фразы нет нот. Попробуйте другой Seed.");
+  if (new Set(raw.map(n => n.time)).size < Math.max(4, section.bars))
+    throw Error("MidiGen выдал слишком мало отдельных атак. Вариант не сохранён, попробуйте новую идею.");
+  const start = raw[0].time;
+  const span = Math.max(...raw.map(n => n.time - start + n.duration));
+  const factor = Math.min(4, phraseTicks / Math.max(1, span / sec(section)));
+  const phrase = raw.map(n => {
+    const t = Math.min(phraseTicks - 1, Math.round((n.time - start) / sec(section) * factor));
+    const d = Math.min(phraseTicks - t, Math.max(1, Math.round(n.duration / sec(section) * factor)));
+    return { t, d, n: n.pitch, v: 82, a: "normal", i: 0 };
+  });
   section.notes[0] = Array.from({ length: repeats }, (_, i) =>
     phrase.map(n => ({ ...n, t: n.t + i * phraseTicks }))).flat();
   section.bars *= repeats;

@@ -1,4 +1,7 @@
-import * as ort from "onnxruntime-web/all";
+import type * as Ort from "onnxruntime-web";
+import cpuWasmUrl from "onnxruntime-web/ort-wasm-simd-threaded.wasm?url";
+import cpuModuleUrl from "onnxruntime-web/ort-wasm-simd-threaded.mjs?url";
+let ort: typeof Ort;
 import wasmUrl from "onnxruntime-web/ort-wasm-simd-threaded.jsep.wasm?url";
 import moduleUrl from "onnxruntime-web/ort-wasm-simd-threaded.jsep.mjs?url";
 import { sampler, type Event } from "./events";
@@ -10,6 +13,7 @@ export type Settings = {
   graphs?: string[];
   guitarProgram?: number;
   count: number;
+  minNotes?: number;
   temperature: number;
   topP: number;
   seed: number;
@@ -21,15 +25,10 @@ const SIZE = 209181456;
 const WEIGHT_CACHE = "midigen-weights-v1";
 const fields = ["time", "track", "instrument", "pitch", "duration"] as const;
 
-ort.env.wasm.numThreads = 1;
-ort.env.wasm.wasmPaths = {
-  wasm: new URL(wasmUrl, self.location.href).href,
-  mjs: new URL(moduleUrl, self.location.href).href,
-};
 
 let loaded: {
-  decoder: ort.InferenceSession;
-  heads: ort.InferenceSession;
+  decoder: Ort.InferenceSession;
+  heads: Ort.InferenceSession;
   backend: Exclude<Backend, "auto">;
   cached: boolean;
 } | undefined;
@@ -90,8 +89,15 @@ async function load(request: Backend, graphUrls: string[], status: (text: string
   if (request === "webgpu" && !adapter) throw Error("WebGPU недоступен в этом браузере.");
   for (const backend of candidates) {
     status(`Инициализирую модель · ${backend.toUpperCase()}`);
-    let decoder: ort.InferenceSession | undefined;
+    let decoder: Ort.InferenceSession | undefined;
     try {
+      const webgpu = backend === "webgpu";
+      ort = webgpu ? await import("onnxruntime-web/all") : await import("onnxruntime-web/wasm");
+      ort.env.wasm.numThreads = 1;
+      ort.env.wasm.wasmPaths = {
+        wasm: new URL(webgpu ? wasmUrl : cpuWasmUrl, self.location.href).href,
+        mjs: new URL(webgpu ? moduleUrl : cpuModuleUrl, self.location.href).href,
+      };
       const compact = backend === "int8";
       if (compact) weights = undefined;
       else weights ??= await weightBytes(status);
@@ -119,11 +125,11 @@ function integers(values: number[], dims: number[]) {
   return new ort.Tensor("int64", BigInt64Array.from(values, value => BigInt(value)), dims);
 }
 
-function emptyCache(): ort.Tensor {
+function emptyCache(): Ort.Tensor {
   return new ort.Tensor("float32", new Float32Array(0), [16, 2, 1, 8, 0, 64]);
 }
 
-async function checkWebGpu(decoder: ort.InferenceSession) {
+async function checkWebGpu(decoder: Ort.InferenceSession) {
   const device = await ort.env.webgpu.device as {
     pushErrorScope(type: "validation"): void;
     popErrorScope(): Promise<{ message: string } | null>;
@@ -167,7 +173,7 @@ export async function generate(
   const start = performance.now();
   const pick = sampler(settings.seed, settings.temperature, settings.topP);
   let cache = emptyCache();
-  let hidden: ort.Tensor | undefined;
+  let hidden: Ort.Tensor | undefined;
   let pos = 0;
   let count = 0;
   let ended = false;
@@ -208,7 +214,7 @@ export async function generate(
           try {
             const logits = outputs[name].data as Float32Array;
             trace?.(logits, field, count);
-            event[field] = pick(logits);
+            event[field] = pick(field === 0 && count < (settings.minNotes ?? 0) ? logits.subarray(0, 140) : logits);
             if (field < selectedFields.length) selectedFields[field] = event[field];
           } finally {
             outputs[name].dispose();

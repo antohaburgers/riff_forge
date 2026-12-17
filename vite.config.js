@@ -3,6 +3,7 @@ import { defineConfig } from "vite";
 export default defineConfig({
   root: "src",
   publicDir: "../public",
+  worker: { format: "es" },
   build: { outDir: "../dist", emptyOutDir: true },
   define: {
     __RIFF_VERSION__: JSON.stringify(process.env.npm_package_version || "2.1.0"),
