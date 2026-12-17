@@ -113,3 +113,29 @@ const counts = (style) =>
 assert(counts("Thrash Metal") > counts("Doom Metal") * 2);
 assert(counts("Black Metal") > counts("Djent"));
 console.log("Lab ranking, crossover, genre density and song anchor OK");
+
+const choruses = new Set(
+  Object.keys(styles).map((style) =>
+    section(style, 42, "Chorus").chords.join(","),
+  ),
+);
+assert(choruses.size >= 8);
+let displaced = 0;
+for (let seed = 1; seed <= 12; seed++) {
+  const [groove] = shortlist(newLab(section("Djent"), seed), neutral);
+  for (let b = 0; b < 4; b++) {
+    const t = b * 1920;
+    if (groove.notes[0].some((x) => Math.abs(x.t - t) < 25)) continue;
+    displaced++;
+    assert(!groove.notes[3].some((x) => x.n === 36 && Math.abs(x.t - t) < 25));
+  }
+  for (const name of ["Power Metal", "Melodic Death Metal"]) {
+    const [s] = shortlist(newLab(section(name), seed), neutral);
+    const pedal = s.notes[0].filter((x) => x.a === "mute");
+    assert(pedal.length && pedal.every((x) => x.n === 38));
+    assert(s.notes[0].some((x) => x.a === "open" && x.n > 38));
+    assert(s.notes[2].length > 0);
+  }
+}
+assert(displaced > 0);
+console.log("Chord families, pedal tones and displaced kicks OK");

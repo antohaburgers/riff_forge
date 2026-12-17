@@ -1,5 +1,6 @@
 import {
   arrange,
+  progression,
   section,
   project,
   generate,
@@ -34,12 +35,7 @@ export function shortlist(
 ) {
   const a = structuredClone(settings);
   a.motif = contour(a.style, a.seed, a.mood);
-  a.chords = [
-    0,
-    0,
-    ["Djent", "Groove Metal", "Industrial Metal"].includes(a.style) ? 0 : 5,
-    6,
-  ];
+  a.chords = progression(a.style, a.seed);
   return audition(a, taste, parent, mate).map((cell) => {
     const part = structuredClone(a);
     part.cell = cell;

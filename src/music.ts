@@ -191,6 +191,35 @@ export const knobs = [
   "Humanize",
   "Независимость",
 ];
+// Scale degrees, shared by the lab and the song builder. Repeated
+// sections choose the same turnaround from the song seed.
+export function progression(style: string, seed: number, chorus = false) {
+  const families: Record<string, string[]> = {
+    "Heavy Metal": ["0056", "0360", "5600", "0356"],
+    "Power Metal": ["0560", "0034", "2560", "5206"],
+    "Melodic Death Metal": ["0506", "0350", "0562", "5260"],
+    "Thrash Metal": ["0010", "0060", "0650", "0310"],
+    "Death Metal": ["0100", "0031", "1030", "0130"],
+    "Black Metal": ["0160", "0501", "3060", "0610"],
+    "Folk Metal": ["0600", "0306", "0630", "5600"],
+    "Symphonic Metal": ["0534", "0354", "5260", "2534"],
+    "Doom Metal": ["0005", "0030", "5010", "3500"],
+    "Groove Metal": ["0006", "0030", "0306", "0600"],
+    Djent: ["0000", "0001", "0500", "0030"],
+    "Industrial Metal": ["0006", "0101", "0066", "0601"],
+    "Progressive Metal": ["0364", "0526", "2530", "3506"],
+    "Technical Metal": ["0130", "0301", "3010", "0531"],
+    "Progressive Rock": ["0253", "0360", "2560", "3056"],
+    Experimental: ["0142", "0315", "1620", "0351"],
+  };
+  const choices = families[style] ?? families["Heavy Metal"];
+  return Array.from(
+    choices[
+      (chorus ? 2 : 0) + Number(rand(Math.imul(seed, 2654435761))() > 0.5)
+    ],
+    Number,
+  );
+}
 export function section(style = "Folk Metal", seed = 42, kind = "Verse") {
   let [, kit, k] = styles[style];
   return {
@@ -224,7 +253,10 @@ export function section(style = "Folk Metal", seed = 42, kind = "Verse") {
     rev: tracks.map(() => 0),
     params: tracks.map(() => [55, 65, 58, 56, 70, 12, 76, 45, 46, 57, 18, 26]),
     notes: tracks.map(() => [] as Note[]),
-    chords: [0, 5, 2, 6],
+    chords:
+      kind === "Verse" || kind === "Chorus"
+        ? progression(style, seed, kind === "Chorus")
+        : [0, 5, 2, 6],
     motif: contour(style, seed),
     mood: "По жанру",
     catchiness: 76,
@@ -404,6 +436,7 @@ export function generate(s: Section, i: number, sy: Syllable[] = []) {
         add(x.t + (m === 3 ? len * 0.33 : 0), n, x.d, 82, "sing", x.syl);
     }
   } else {
+    let previousVoicing: number[] = [];
     let drums = s.notes[3].filter((x) => x.n === 36);
     for (let b = 0; b < s.bars; b++) {
       let start = b * len,
@@ -476,11 +509,14 @@ export function generate(s: Section, i: number, sy: Syllable[] = []) {
             continue;
           }
           if (
-            j === 0 ||
+            (j === 0 &&
+              (![3, 5, 7].includes(kit) ||
+                !riff.length ||
+                acc.some((x) => x.t - start < 26))) ||
             kit === 1 ||
             (kit === 2 && j % 2 === 0) ||
             (kit === 4 && j % 4 === 0) ||
-            (kit === 7 && !attacks.length && j % cycle === 0) ||
+            (kit === 7 && !riff.length && j % cycle === 0) ||
             (kit === 0 && j % 8 === 0)
           )
             add(t, 36, 95, j % 4 ? 99 : 117);
@@ -512,13 +548,28 @@ export function generate(s: Section, i: number, sy: Syllable[] = []) {
           for (let x of source) {
             if (m !== 0 && x.v < 83 && r() > dense) continue;
             let n = m === 2 ? base : x.n;
+            const support =
+              m === 0 &&
+              !s.mode[0] &&
+              s.kind !== "Breakdown" &&
+              ["Melodic Death Metal", "Power Metal"].includes(s.style) &&
+              acc.some((n) => n.a !== "mute");
+            if (support) {
+              if (x.a === "mute") continue;
+              n = base;
+            }
             if (
               m === 4 ||
               (m !== 0 && r() < free * mel) ||
-              (m === 0 && fill && r() < complex * free)
+              (m === 0 && !support && fill && r() < complex * free)
             )
               n = tone(pick([0, 0, 2, 4]));
-            add(x.t, n < 35 ? n : n - 12, x.d * 1.14, 108);
+            add(
+              x.t,
+              n < 35 ? n : n - 12,
+              support ? Math.min(350, start + len - x.t) : x.d * 1.14,
+              108,
+            );
           }
         else
           for (
@@ -544,16 +595,25 @@ export function generate(s: Section, i: number, sy: Syllable[] = []) {
         const busy = foreground || acc.length > len / 150;
         const ar = [3, 5, 6, 7, 9].includes(m) && !busy;
         const gap = ar ? (m === 5 ? 120 : 240) : !busy && m === 2 ? 480 : len;
-        const prev = out.slice(-3).map((n) => n.n);
-        const voicing = [0, 2, 4].map((d, j) => {
-          let n = tone(d) + 12;
-          while (n < 53) n += 12;
-          while (n > 77) n -= 12;
-          const prior = prev[j] ?? n;
-          return [n - 12, n, n + 12]
-            .filter((k) => k >= 51 && k <= 79)
-            .sort((a, b) => Math.abs(a - prior) - Math.abs(b - prior))[0];
-        });
+        // Try all close-position inversions, retaining voice identities
+        // even if the previous texture only played two of the voices.
+        const triad = [0, 2, 4].map((d) => tone(d) % 12);
+        const voicings: number[][] = [];
+        for (let bass = 51; bass <= 67; bass++) {
+          if (!triad.includes(bass % 12)) continue;
+          voicings.push(
+            triad
+              .map((pc) => bass + ((pc - (bass % 12) + 12) % 12))
+              .sort((a, b) => a - b),
+          );
+        }
+        const cost = (v: number[]) =>
+          v.reduce((sum, n, j) => {
+            const distance = Math.abs(n - (previousVoicing[j] ?? 57 + 4 * j));
+            return sum + distance + Math.max(0, distance - 4) * 2;
+          }, 0);
+        const voicing = voicings.sort((a, b) => cost(a) - cost(b))[0];
+        previousVoicing = voicing;
         for (let u = 0, j = 0; u < len; u += gap, j++) {
           if (ar) {
             let path =
@@ -694,13 +754,7 @@ export function arrange(
       motif,
       energy: [42, 72, 80, 98, 59, 96, 94, 45, 58, 83][k],
     });
-    if ([1, 5, 9].includes(k))
-      s.chords = [
-        0,
-        0,
-        style === "Djent" || style === "Industrial Metal" ? 0 : 5,
-        6,
-      ];
+    if ([1, 5, 9].includes(k)) s.chords = progression(style, seed);
     if (k === 6) s.chords = [0, 5, 3, 4];
     if (k === 2) s.chords = [3, 5, 6, 4];
     if (k === 4) s.chords = [5, 3, 0, 4];
@@ -714,7 +768,7 @@ export function arrange(
       s.mode[3] = 6;
     }
     if (k === 3) {
-      s.chords = [5, 6, 0, 0];
+      s.chords = progression(style, seed, true);
       s.mode[1] = 2;
     }
     if (k === 0 || k === 8) {

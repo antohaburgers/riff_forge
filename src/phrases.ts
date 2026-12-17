@@ -178,50 +178,116 @@ export function audition(
     if (trial % 3) shape[pick([1, 2, 3, 5])] += pick([-1, 1]);
     const pulse = pick([3, 5, 7]),
       shift = pick([0, 1, 2]);
-    for (let b = 0; b < 2; b++) {
-      let t = 0,
-        j = 0;
-      while (t < len) {
-        const strong = t % 480 === 0,
-          profile = r() < 0.32 ? other : main;
-        let wait = pick(profile[0]);
-        if (mode === 1) wait = (j + shift) % 3 === 0 ? 2 : 1;
-        if (mode === 2) wait = 1;
-        if (mode === 4)
-          wait = s.style === "Doom Metal" ? pick(profile[0]) : pick([4, 6, 8]);
-        if (mode === 5) wait = pick([2, 2, 4]);
-        if (mode === 7 && s.style === "Industrial Metal")
-          wait = j % 4 === 3 ? 4 : 2;
-        if (mode === 8) wait = j % 3 === 0 ? pulse - 2 : 1;
-        if (mode === 3 && r() < sync) wait = pick([3, 5]);
-        if (mode === 6 && s.style === "Folk Metal") wait = pick([1, 1, 2, 3]);
-        if (r() < rest + 0.45 * (1 - dense)) wait += pick([1, 2]);
-        let dt = Math.max(unit, Math.round(wait * factor) * unit);
-        if (j === 0 || strong || r() < dense + 0.23) {
-          let idx = (j + b * 2) % 8,
-            d = shape[idx];
-          if (mode === 2) d = shape[Math.floor(j / 3) % 8];
-          if (mode === 5) d = [0, 2, 4, 7, 4, 2][j % 6];
-          else if (
-            j === 0 ||
-            (!strong && r() < pedal) ||
-            (mode === 7 && j % 2 === 0)
-          )
-            d = 0;
-          if (j > 0 && b === 1 && t + dt >= len && mode !== 5)
-            d = pick([0, 1, -1]);
-          pos.push(t + len * b);
-          steps.push(d);
-          chord.push(
-            mode !== 5 &&
-              (strong || dt >= 480) &&
-              r() < chords * (0.7 + agg * 0.45),
+    // Keep an asymmetric pulse running across the bar line. The kit
+    // supplies the metre, while the two-bar boundary resets the pattern.
+    const displaced = mode === 3 || mode === 8;
+    const singingRiff =
+      !s.mode[0] &&
+      mode !== 4 &&
+      ["Melodic Death Metal", "Power Metal"].includes(s.style);
+    if (displaced && len >= 480) {
+      const cycle =
+        s.style === "Groove Metal" ? pick([6, 8, 8]) : pick([5, 7, 7, 9, 11]);
+      const cuts = [0, pick([2, 3])];
+      if (cycle >= 7 && r() < dense + complex * 0.3)
+        cuts.push(cycle - pick([1, 2]));
+      const scale = Math.max(1, Math.round(factor + rest - dense * 0.25));
+      const pickup = r() < sync * 0.55 ? pick([1, 2]) : 0;
+      const pattern = cuts.map((_, j) =>
+        j === 0 || r() < pedal * 0.65 ? 0 : pick(shape.slice(1, 6)),
+      );
+      for (let start = pickup; start * unit < 2 * len; start += cycle * scale) {
+        for (let j = 0; j < cuts.length; j++) {
+          const t = (start + cuts[j] * scale) * unit;
+          if (t >= 2 * len || (j && r() < rest * 0.5)) continue;
+          pos.push(t);
+          steps.push(
+            t + cycle * unit >= 2 * len && j ? pick([1, 2, -1]) : pattern[j],
           );
+          chord.push(!j && r() < chords * 0.65);
         }
-        t += dt;
-        j++;
       }
-    }
+    } else if (singingRiff && len >= 480) {
+      // A repeated melodic call separated by low-string strokes, then
+      // an answer that walks back down to the tonal centre.
+      const power = mode === 1;
+      const beat = factor >= 1.4 ? 960 : 480;
+      const lift = pick([2, 3, 4]);
+      const hook = shape.map((d) => clamp(lift + d, 1, 8));
+      const offbeat = r() < sync && !power && len % beat === 0;
+      for (let b = 0; b < 2; b++) {
+        const count = Math.ceil(len / beat);
+        for (let k = 0; k < count; k++) {
+          const tail = b && k >= count - 2;
+          const d = tail
+            ? k === count - 1
+              ? 7
+              : pick([5, 6, 8])
+            : hook[k % 8];
+          const lead = offbeat && !tail ? beat / 2 : 0;
+          for (let u = 0; u < beat; u += beat / 4) {
+            const t = k * beat + u;
+            if (t >= len) break;
+            const high = u === lead;
+            if (
+              !high &&
+              (tail ||
+                (power && u === beat / 4) ||
+                r() < rest + (1 - dense) * 0.5)
+            )
+              continue;
+            pos.push(b * len + t);
+            steps.push(high ? d : 0);
+            chord.push(high && power && k === 0 && r() < chords);
+          }
+        }
+      }
+    } else
+      for (let b = 0; b < 2; b++) {
+        let t = 0,
+          j = 0;
+        while (t < len) {
+          const strong = t % 480 === 0,
+            profile = r() < 0.32 ? other : main;
+          let wait = pick(profile[0]);
+          if (mode === 1) wait = (j + shift) % 3 === 0 ? 2 : 1;
+          if (mode === 2) wait = 1;
+          if (mode === 4)
+            wait =
+              s.style === "Doom Metal" ? pick(profile[0]) : pick([4, 6, 8]);
+          if (mode === 5) wait = pick([2, 2, 4]);
+          if (mode === 7 && s.style === "Industrial Metal")
+            wait = j % 4 === 3 ? 4 : 2;
+          if (mode === 8) wait = j % 3 === 0 ? pulse - 2 : 1;
+          if (mode === 3 && r() < sync) wait = pick([3, 5]);
+          if (mode === 6 && s.style === "Folk Metal") wait = pick([1, 1, 2, 3]);
+          if (r() < rest + 0.45 * (1 - dense)) wait += pick([1, 2]);
+          let dt = Math.max(unit, Math.round(wait * factor) * unit);
+          if (j === 0 || strong || r() < dense + 0.23) {
+            let idx = (j + b * 2) % 8,
+              d = shape[idx];
+            if (mode === 2) d = shape[Math.floor(j / 3) % 8];
+            if (mode === 5) d = [0, 2, 4, 7, 4, 2][j % 6];
+            else if (
+              j === 0 ||
+              (!strong && r() < pedal) ||
+              (mode === 7 && j % 2 === 0)
+            )
+              d = 0;
+            if (j > 0 && b === 1 && t + dt >= len && mode !== 5)
+              d = pick([0, 1, -1]);
+            pos.push(t + len * b);
+            steps.push(d);
+            chord.push(
+              mode !== 5 &&
+                (strong || dt >= 480) &&
+                r() < chords * (0.7 + agg * 0.45),
+            );
+          }
+          t += dt;
+          j++;
+        }
+      }
     if (parent) {
       pos = parent.pos.slice();
       chord = parent.chord.slice();
@@ -236,7 +302,7 @@ export function audition(
       );
       if (!mate && steps.length > 1)
         steps[steps.length - 1] = parent.steps.at(-1) === 1 ? 0 : 1;
-    } else if (r() < (sticky + rep) * 0.5) {
+    } else if (!displaced && !singingRiff && r() < (sticky + rep) * 0.5) {
       const split = pos.indexOf(len);
       let a = pos.slice(0, split),
         d = steps.slice(0, split),
@@ -258,7 +324,11 @@ export function audition(
     rate(pos, steps, chord);
   }
   population.sort((a, b) => b.score - a.score);
-  for (let k = 0; k < 20; k++) {
+  // Crossing unrelated rhythms by index can replace a melody with
+  // muted strokes. Preserve the lead positions for automatic selection.
+  const keepLead =
+    !s.mode[0] && ["Melodic Death Metal", "Power Metal"].includes(s.style);
+  for (let k = 0; !keepLead && k < 20; k++) {
     const a = pick(population.slice(0, 12)),
       b = pick(population.slice(0, 12));
     rate(
@@ -321,6 +391,11 @@ export function rhythm(s: Section, cell: Cell): Note[] {
   const result: Note[] = [];
   const release = grammar[s.style][3],
     sticky = (s.catchiness ?? 76) / 100;
+  const melodicPedal =
+    !s.mode[0] &&
+    s.kind !== "Breakdown" &&
+    ["Melodic Death Metal", "Power Metal"].includes(s.style);
+  const displaced = [3, 8].includes(s.mode[0] || styles[s.style][0]);
   for (let b = 0; b < s.bars; b++) {
     const last = b === s.bars - 1,
       answer = b % 2,
@@ -334,10 +409,26 @@ export function rhythm(s: Section, cell: Cell): Note[] {
       let next = Math.min(len, (cell.pos[j + 1] ?? 2 * len) - answer * len);
       let d = cell.steps[j];
       if (contrast && t > 0 && r() > sticky * 0.7) d = s.motif[(j + 3) % 8];
-      if (turn && next === len) d = last ? 0 : 1;
-      if (t && b >= 2 && r() < (1 - repeat) * (1 - sticky) * 0.6)
+      if (!melodicPedal && turn && next === len) d = last ? 0 : 1;
+      if (
+        (!melodicPedal || d) &&
+        t &&
+        b >= 2 &&
+        r() < (1 - repeat) * (1 - sticky) * 0.6
+      )
         d += r() < 0.5 ? -1 : 1;
       let note = root + degree(s, c + d);
+      if (melodicPedal) {
+        note = root;
+        if (d) {
+          // Keep the contour in a common register across chord changes.
+          const want = root + degree(s, d);
+          note =
+            t % 480 === 0
+              ? follow(s, c, want, want, true, root + 2, root + 16)
+              : want;
+        }
+      }
       // A descending neighbour below the open string would jump up an octave.
       // Reflect it at the tuning boundary for a stepwise response.
       if (note < floor && c === 0 && d < 0) note = root + degree(s, -d);
@@ -359,15 +450,22 @@ export function rhythm(s: Section, cell: Cell): Note[] {
         note = root + degree(s, s.chords[(b + 1) % s.chords.length]) - 1;
         if (note < floor) note += 12;
       }
-      const accented = t % 480 === 0 || cell.chord[j] || next - t >= 360;
-      const mute = d === 0 && t !== 0 && release < 0.9;
+      const accented = melodicPedal
+        ? d !== 0
+        : t % 480 === 0 || cell.chord[j] || next - t >= 360;
+      const mute =
+        d === 0 && (melodicPedal || displaced || t !== 0) && release < 0.9;
       const offset = t ? Math.floor(human * r() * 14) : 0;
       const span = s.kind === "Outro" && last ? len : next - t - offset;
       const dur = Math.max(
         1,
         Math.floor(
           span *
-            (mute ? release * (1 - 0.38 * agg) : accented ? 0.94 : release),
+            (mute
+              ? (melodicPedal ? 0.62 : release) * (1 - 0.38 * agg)
+              : accented
+                ? 0.94
+                : release),
         ),
       );
       const v = clamp(
