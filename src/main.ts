@@ -1160,7 +1160,7 @@ function acceptIdea(idea: Idea, newProject: boolean) {
   target.mix[0].program = idea.program;
   if (newProject) target.empty = true;
   target.globals.musicalDna = JSON.stringify({ theme: idea.title, ...dna });
-  phrase.overrides ??= {};
+  Object.assign(phrase, { musicalDna: dna });
   target.sections.splice(newProject ? 0 : si + 1, 0, phrase);
   dialog.close();
   if (newProject) activate(target);
@@ -1222,6 +1222,7 @@ function ideaDialog() {
     const previous = current()?.phrase;
     if (mode !== "new" && previous) base.notes[0] = previous.notes[0].slice(-32);
     else base.notes[0] = [{ t:0, d:120, n:(program === 34 ? 36 : 48) + base.key, v:82, a:"normal", i:0 }];
+    if (duration(base) * n("repeats") > 100) { status.textContent = "Фраза с повторами длиннее 100 секунд. Сократите число повторов или тактов."; return; }
     const settings = studioSettings(base, 0, program, Math.min(128, base.bars * n("density")), seed);
     settings.backend = selectedBackend;
     settings.temperature = n("temperature");
@@ -1328,7 +1329,7 @@ function developmentDialog() {
   if (!s().notes[0].length) throw Error("Сначала примите музыкальную идею.");
   proposalSource = s();
   proposals = develop(s());
-  modal("Развить композицию", proposals.map((v,i) => `<h3>${v.label} · ${v.section.bars} т.</h3><p>${v.detail}</p><div class="row wrap">${btn("proposalPlay:"+i,"Play","Прослушать") + btn("proposalInsert:"+i,"Plus","Вставить") + btn("proposalSave:"+i,"Heart","Сохранить")}</div>`).join(""));
+  modal("Развить композицию", proposals.map((v,i) => `<h3>${v.label} · ${v.section.bars} т.</h3><p>${v.detail}</p><div class="row wrap">${btn("proposalPlay:"+i,"Play","Прослушать") + btn("proposalTogether:"+i,"Play","С предыдущей секцией") + btn("proposalInsert:"+i,"Plus","Вставить") + btn("proposalSave:"+i,"Heart","Сохранить")}</div>`).join(""));
 }
 
 function engineDialog() {
@@ -1702,7 +1703,7 @@ async function action(str: string) {
   }
   if (a === "engineClear") {
     terminateMidiGen();
-    await caches.delete("midigen-weights-v1");
+    await Promise.all([caches.delete("midigen-weights-v1"), caches.delete("midigen-model-v3-int8")]);
     for (const name of (await caches.keys()).filter(n => n.startsWith("riff-forge-"))) {
       const cache = await caches.open(name);
       for (const request of await cache.keys())
@@ -1748,6 +1749,20 @@ async function action(str: string) {
   if (a.startsWith("proposal")) {
     const candidate = proposals[i];
     if (!candidate) return;
+    if (a === "proposalTogether") {
+      if (!proposalSource) return;
+      const pair = structuredClone(proposalSource);
+      const offset = ticks(pair);
+      pair.bars += candidate.section.bars;
+      if (duration(pair) > 100) throw Error("Две секции длиннее 100 секунд.");
+      pair.notes = pair.notes.map((notes, track) => [
+        ...(pair.on[track] ? notes : []),
+        ...(candidate.section.on[track] ? candidate.section.notes[track].map(n => ({...n,t:n.t+offset})) : []),
+      ]);
+      pair.on = pair.notes.map(notes => !!notes.length);
+      void play(false,false,pair,false).catch(tell);
+      return;
+    }
     if (a === "proposalPlay") { void play(false,false,candidate.section,false).catch(tell); return; }
     if (a === "proposalSave") return storeIdea({title:candidate.label, phrase:candidate.section, program:p.mix[0].program,source:"Arranger"});
     const sourceIndex = p.sections.indexOf(proposalSource);
@@ -1927,6 +1942,8 @@ async function action(str: string) {
         btn("preset", "Save", "Пресет") +
         btn("collection", "FolderOpen", "Коллекция") +
         btn("lockAll", "Lock", "Замки") +
+        btn("sectionMidi","Download","MIDI секции") +
+        btn("trackMidi:"+ti,"Download","MIDI дорожки") +
         btn("remove", "Trash2", "Удалить секцию") +
         "</div>",
     );
@@ -2024,6 +2041,13 @@ async function action(str: string) {
       p.name + ".json",
       new Blob([JSON.stringify(p)], { type: "application/json" }),
     );
+  if (a === "sectionMidi" || a === "trackMidi") {
+    const exportProject = structuredClone(p);
+    exportProject.sections = a === "sectionMidi" ? [structuredClone(z)] : exportProject.sections;
+    if (a === "trackMidi") for (const part of exportProject.sections)
+      part.on = part.on.map((_,track)=>track === i);
+    return download(p.name + (a === "sectionMidi" ? "-section" : "-track-"+(i+1)) + ".mid", midi(exportProject));
+  }
   if (a === "midi") return download(p.name + ".mid", midi(p));
   if (a === "bank" || a === "import") return upload(a);
   stop();

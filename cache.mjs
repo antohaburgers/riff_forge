@@ -30,7 +30,7 @@ self.addEventListener("fetch", event => {
   const file = new URL(request.url).pathname.slice(new URL(scope).pathname.length);
   if (file.startsWith("midigen/")) return;
   event.respondWith((async () => {
-    const cache = await caches.open(key);
+    const cache = await caches.open(file.startsWith("assets/midigen-v3-") ? "midigen-model-v3-int8" : key);
     if (request.mode === "navigate" && (file === "" || file === "index.html"))
       return (await cache.match(new URL("index.html", scope))) || fetch(request);
     const hit = await cache.match(request, {ignoreSearch: true});
