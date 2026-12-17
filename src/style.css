@@ -670,3 +670,4 @@ nav .labBtn {
     display: none;
   }
 }
+header.title,header.title .row {flex-wrap:wrap} #live {color:var(--g)}

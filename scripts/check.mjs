@@ -172,3 +172,25 @@ assert.notDeepEqual(edit.notes[5], saved[5]);
 console.log(
   "Tonal voicings, melodic path, Scribbletune timing and independent regeneration OK",
 );
+import { groupGrid, roots, theme } from "../src/catalog.ts";
+assert.deepEqual(
+  groupGrid("x--x-", 120, 0, 1320).map((e) => e.t),
+  [0, 360, 600, 960, 1200],
+);
+assert.deepEqual(roots("Minor", "chorus", "Power Metal"), [5, 6, 0, 0]);
+assert(theme("Folk Metal", 42).degrees.length >= 3);
+const empty = section();
+const mix = project("live").mix;
+assert(
+  (await ask({ s: empty, mix, sparse: true })).every((a) => a.length === 0),
+);
+const [single] = await ask({ list: [empty], ids: [0] });
+assert(single.notes[0].length && single.notes.slice(1).every((n) => !n.length));
+const partial = await ask({ s: single, mix, only: 0 });
+assert(
+  partial[0].some((x) => x !== 0) && partial.slice(1).every((a) => !a.length),
+);
+const [withKit] = await ask({ list: [structuredClone(single)], ids: [3] });
+assert.deepEqual(withKit.notes[0], single.notes[0]);
+assert(withKit.notes[3].length > 0);
+console.log("Empty project, sparse PCM, single guitar, drum addition OK");

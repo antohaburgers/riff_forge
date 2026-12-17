@@ -224,6 +224,8 @@ function changed() {
 }
 function activate(q: Project, key = crypto.randomUUID() as string) {
   stop();
+  whole = true;
+  dirty.clear();
   p = q;
   projectId = key;
   si = ti = tab = scroll = 0;
@@ -278,7 +280,210 @@ let ctx: AudioContext,
 let buses: { g: GainNode; pan: StereoPannerNode }[] = [],
   master: GainNode,
   sources = new Set<AudioBufferSourceNode>(),
-  timeline: { start: number; end: number; index: number; a: Section }[] = [];
+  timeline: Slot[] = [];
+type Slot = {
+  start: number;
+  end: number;
+  index: number;
+  a: Section;
+  voices: Map<number, { src: AudioBufferSourceNode; g: GainNode }>;
+};
+function schedule(slot: Slot, i: number, v: Float32Array, replace = false) {
+  const { a, start, end, voices } = slot;
+  let at = start;
+  if (replace) {
+    const beat = ((60 / a.bpm) * 4) / Number(a.meter.split("/")[1]);
+    at =
+      start +
+      Math.max(0, Math.ceil((ctx.currentTime + 0.035 - start) / beat)) * beat;
+  } else at = Math.max(start, ctx.currentTime);
+  if (at >= end) return;
+  const old = voices.get(i);
+  const fade = Math.min(0.016, (end - at) / 2);
+  if (old) {
+    old.g.gain.cancelScheduledValues(at);
+    old.g.gain.setValueAtTime(1, at);
+    old.g.gain.linearRampToValueAtTime(0, at + fade);
+    old.src.stop(at + fade);
+    voices.delete(i);
+  }
+  if (!v?.length || !a.on[i] || !a.notes[i].length) return;
+  const src = ctx.createBufferSource(),
+    g = ctx.createGain();
+  src.buffer = ctx.createBuffer(1, v.length, 32000);
+  src.buffer.getChannelData(0).set(v);
+  src.connect(g).connect(buses[i].g);
+  if (replace) {
+    g.gain.setValueAtTime(0, at);
+    g.gain.linearRampToValueAtTime(1, at + fade);
+  }
+  sources.add(src);
+  voices.set(i, { src, g });
+  src.onended = () => {
+    src.disconnect();
+    g.disconnect();
+    sources.delete(src);
+    if (voices.get(i)?.src === src) voices.delete(i);
+  };
+  src.start(at, at - start);
+}
+let whole = true;
+const revisions = new WeakMap<Section, number[]>();
+function versions(a: Section) {
+  if (!revisions.has(a))
+    revisions.set(
+      a,
+      tracks.map(() => 0),
+    );
+  return revisions.get(a);
+}
+async function refresh(a: Section, i: number) {
+  const version = ++versions(a)[i];
+  if (
+    !playing ||
+    jam ||
+    preview ||
+    tab === 4 ||
+    !timeline.some((t) => t.a === a)
+  )
+    return;
+  const pcm =
+    a.on[i] && a.notes[i].length
+      ? (await job({ s: a, mix: p.mix, only: i }))[i]
+      : null;
+  if (versions(a)[i] !== version) return;
+  for (const slot of timeline) if (slot.a === a) schedule(slot, i, pcm, true);
+}
+function scope(i: number) {
+  return (
+    '<div class="row wrap">' +
+    btn("whole", "", "TRACK", whole ? "active" : "") +
+    btn("local", "", "SECTION", whole ? "" : "active") +
+    (!whole ? btn("inherit:" + i, "", "Сбросить локальные") : "") +
+    '<small id="live"></small></div>'
+  );
+}
+function read(a: Section, i: number, key: string) {
+  return key === "mode"
+    ? a.mode[i]
+    : key.startsWith("p:")
+      ? a.params[i][+key.slice(2)]
+      : a[key];
+}
+function write(a: Section, i: number, key: string, v: any) {
+  if (key === "mode") a.mode[i] = +v;
+  else if (key.startsWith("p:")) a.params[i][+key.slice(2)] = +v;
+  else a[key] = v;
+}
+function display(i: number, key: string) {
+  return (whole ? p.globals?.[i + "/" + key] : undefined) ?? read(s(), i, key);
+}
+function inherit(a: Section, i: number) {
+  for (const [name, value] of Object.entries(p.globals || {}))
+    if (name.startsWith(i + "/")) {
+      const key = name.slice(name.indexOf("/") + 1);
+      if (
+        !/^(p:([0-9]|10|11)|mode|tuning|pitch|voice|backVoice|rough|expression|vibrato)$/.test(
+          key,
+        )
+      )
+        continue;
+      write(a, i, key, value);
+      if (a.overrides) delete a.overrides[name];
+    }
+}
+const dirty = new Map<Section, Map<number, number>>();
+let running = false,
+  debounce: number;
+function enqueue(a: Section, i: number, kind: number) {
+  if (!dirty.has(a)) dirty.set(a, new Map());
+  const row = dirty.get(a);
+  row.set(i, Math.max(row.get(i) || 0, kind));
+  ++versions(a)[i];
+}
+async function flush() {
+  if (running || !dirty.size) return;
+  running = true;
+  try {
+    while (dirty.size) {
+      const a =
+        timeline.find((t) => dirty.has(t.a))?.a || dirty.keys().next().value;
+      const row = dirty.get(a);
+      const [i, kind] = row.entries().next().value;
+      if (!p.sections.includes(a) || (a.locked[i] && kind !== 0)) {
+        row.delete(i);
+        if (!row.size) dirty.delete(a);
+        continue;
+      }
+      const rev = versions(a)[i];
+      try {
+        if (kind) {
+          const [next] = await job({ list: [a], ids: [i], mutate: kind === 2 });
+          if (rev !== versions(a)[i] || a.locked[i] || !p.sections.includes(a))
+            continue;
+          a.notes[i] = next.notes[i];
+          if (i === 0) a.cell = next.cell;
+          changed();
+        }
+        row.delete(i);
+        if (!row.size) dirty.delete(a);
+        await refresh(a, i);
+      } catch (e) {
+        tell(e);
+        row.delete(i);
+        if (!row.size) dirty.delete(a);
+      }
+    }
+  } finally {
+    running = false;
+    if (
+      (tab === 0 || tab === 2) &&
+      !dialog.open &&
+      !document.activeElement?.matches("input,textarea,select")
+    )
+      ui();
+    else waves();
+  }
+}
+function changeTrack(i: number, key: string, v: any, local = !whole) {
+  const name = i + "/" + key;
+  p.globals ??= {};
+  if (local && s().locked[i]) return tell("Партия заблокирована");
+  if (local) p.globals[name] ??= read(s(), i, key);
+  else p.globals[name] = v;
+  for (const a of local ? [s()] : p.sections) {
+    if (a.locked[i] || (!local && a.overrides?.[name])) continue;
+    if (local) (a.overrides ??= {})[name] = true;
+    write(a, i, key, v);
+    if (a.notes[i].length || (!p.empty && i === 6 && a.lyrics.trim()))
+      enqueue(
+        a,
+        i,
+        [
+          "pitch",
+          "voice",
+          "backVoice",
+          "vibrato",
+          "rough",
+          "expression",
+        ].includes(key)
+          ? 0
+          : 1,
+      );
+    if (i === 6 && a.notes[7].length && !a.locked[7])
+      enqueue(
+        a,
+        7,
+        ["pitch", "voice", "vibrato", "rough", "expression"].includes(key)
+          ? 0
+          : 1,
+      );
+  }
+  changed();
+  clearTimeout(debounce);
+  debounce = window.setTimeout(flush, 115);
+}
+
 function balance() {
   if (!master) return;
   master.gain.value = p.master / 100;
@@ -374,27 +579,29 @@ async function play(voice = false, infinite = false, audition?: Section) {
   tell("Синтез • " + a.kind, 12000);
   try {
     while (run === token) {
-      let pcm: Float32Array[] = await render(a);
+      const initial = versions(a).slice();
+      let pcm: Float32Array[] = await job({
+        s: a,
+        mix: tab === 4 ? project("").mix : p.mix,
+        sparse: true,
+      });
       if (run !== token) return;
       if (count === 0) toast.hidden = true;
       if (start && start < ctx.currentTime) tell("Буферизация • " + a.kind);
       start = Math.max(ctx.currentTime + 0.035, start);
-      let end = start + pcm[0].length / 32000 - offset;
-      timeline.push({ start: start - offset, end, index: i, a });
+      let end = start + Math.round(duration(a) * 32000) / 32000 - offset;
+      const slot: Slot = {
+        start: start - offset,
+        end,
+        index: i,
+        a,
+        voices: new Map(),
+      };
+      timeline.push(slot);
       pcm.forEach((v, j) => {
-        if (!a.on[j] || !a.notes[j].length || (voice && ![6, 7].includes(j)))
-          return;
-        let b = ctx.createBuffer(1, v.length, 32000);
-        b.getChannelData(0).set(v);
-        let src = ctx.createBufferSource();
-        src.buffer = b;
-        src.connect(buses[j].g);
-        sources.add(src);
-        src.onended = () => {
-          src.disconnect();
-          sources.delete(src);
-        };
-        src.start(start, offset);
+        if (voice && ![6, 7].includes(j)) return;
+        schedule(slot, j, v);
+        if (initial[j] !== versions(a)[j]) refresh(a, j).catch(tell);
       });
       pcm = null;
       start = end;
@@ -432,6 +639,10 @@ async function play(voice = false, infinite = false, audition?: Section) {
 }
 function progress() {
   if (p) {
+    const live = $("#live");
+    if (live)
+      live.textContent =
+        running || dirty.size ? "Updating…" : playing ? "LIVE" : "";
     let now = ctx?.currentTime || 0;
     timeline = timeline.filter((t) => t.end > now);
     let t = timeline[0];
@@ -476,9 +687,9 @@ progress();
 function instruments() {
   let a = s();
   return `<div class="row wrap">${tracks.map((v, i) => ([6, 7].includes(i) ? "" : btn("track:" + i, ic[i], v, i === ti ? "active" : ""))).join("")}</div>
-<div class="panel"><div class="row wrap"><h2>${tracks[ti]}</h2>${select("mode", a.mode[ti], modes[ti], true)}${ti === 0 ? select("tuning", a.tuning, Object.keys(tunings)) : ""}${actions(ti)}</div>
+<div class="panel"><div class="row wrap"><h2>${tracks[ti]}</h2>${scope(ti)}${select("mode", display(ti, "mode"), modes[ti], true)}${ti === 0 ? select("tuning", display(0, "tuning"), Object.keys(tunings)) : ""}${actions(ti)}</div>
 <canvas data-wave="${si}:${ti}" class="big"></canvas>
-<div class="grid">${(ti === 0 ? knobs : knobs.filter((_, k) => (({ 1: [1, 10], 2: [1, 2, 4, 10, 11], 3: [1, 4, 10], 4: [1, 10], 5: [0, 1, 2, 3, 5, 9, 10, 11], 8: [1] })[ti] || []).includes(k))).map((k) => field(ti === 5 && k === "Сложность" ? "Виртуозность" : ti === 5 && k === "Независимость" ? "Прогрессивность" : k, range("param:" + knobs.indexOf(k), a.params[ti][knobs.indexOf(k)]))).join("")}</div></div>`;
+<div class="grid">${(ti === 0 ? knobs : knobs.filter((_, k) => (({ 1: [1, 10], 2: [1, 2, 4, 10, 11], 3: [1, 4, 10], 4: [1, 10], 5: [0, 1, 2, 3, 5, 9, 10, 11], 8: [1] })[ti] || []).includes(k))).map((k) => field(ti === 5 && k === "Сложность" ? "Виртуозность" : ti === 5 && k === "Независимость" ? "Прогрессивность" : k, range("param:" + knobs.indexOf(k), display(ti, "p:" + knobs.indexOf(k))))).join("")}</div></div>`;
 }
 function actions(i: number) {
   return (
@@ -504,13 +715,13 @@ function actions(i: number) {
 }
 function vocals() {
   let a = s();
-  return `<div class="split"><div class="panel"><header><h2>CHIMERA</h2>${select("lang", a.lang, ["RU", "EN"])}${select("voice", a.voice, voices, true)}</header>
+  return `<div class="split"><div class="panel"><header><h2>CHIMERA</h2>${scope(6)}${select("lang", a.lang, ["RU", "EN"])}${select("voice", display(6, "voice"), voices, true)}</header>
 <textarea data-f="lyrics" placeholder="${a.lang === "RU" ? "Текст этой секции…" : "Lyrics for this section…"}">${esc(a.lyrics)}</textarea>
 <p>${a.lang === "RU" ? "Ударение после гласной • Байка́л. Дефис делит слоги." : "Use hyphens for syllables. One phrase per line."}</p>
 <div class="row wrap">${btn("sing", "Mic", "Generate Vocals", "primary") + btn("gen:6", "Dices", "Regenerate Melody") + btn("preview", "Play", "Preview") + btn("lock:6", a.locked[6] ? "Lock" : "LockOpen")}</div>
 <div class="row wrap">${a.notes[6].map((n, j) => btn("note:" + j, "", esc(n.syl.text) + " · " + keys[sungPitch(a, 6, n.n) % 12] + (Math.floor(sungPitch(a, 6, n.n) / 12) - 1), "syll")).join("")}</div></div>
-<div class="panel"><header>${select("vMode", a.mode[6], modes[6], true)}${btn("on:7", "Mic", "Backing", a.on[7] ? "active" : "")}</header>
-<div class="grid">${field("Бэк-вокал", select("backVoice", a.backVoice, voices, true)) + field("Гармония", select("harmony", a.mode[7], modes[7], true)) + field("Высота", range("pitch", a.pitch, -12, 12)) + field("Вибрато", range("vibrato", a.vibrato)) + field("Агрессия", range("vAgg", a.params[6][1])) + field("Хрипота", range("rough", a.rough)) + field("Экспрессия", range("expression", a.expression)) + field("Плотность", range("vDensity", a.params[6][4])) + field("Громкость", range("mix:6:gain", p.mix[6].gain))}</div>
+<div class="panel"><header>${select("vMode", display(6, "mode"), modes[6], true)}${btn("on:7", "Mic", "Backing", a.on[7] ? "active" : "")}</header>
+<div class="grid">${field("Бэк-вокал", select("backVoice", display(7, "backVoice"), voices, true)) + field("Гармония", select("harmony", display(7, "mode"), modes[7], true)) + field("Высота", range("pitch", display(6, "pitch"), -12, 12)) + field("Вибрато", range("vibrato", a.vibrato)) + field("Агрессия", range("vAgg", display(6, "p:1"))) + field("Хрипота", range("rough", a.rough)) + field("Экспрессия", range("expression", a.expression)) + field("Плотность", range("vDensity", display(6, "p:4"))) + field("Громкость", range("mix:6:gain", p.mix[6].gain))}</div>
 <div class="row wrap">${btn("gen:7", "RefreshCw", "Backing") + btn("lock:7", a.locked[7] ? "Lock" : "LockOpen") + btn("accent", "", "Ударение ◌́")}</div></div></div>`;
 }
 function mixer() {
@@ -798,7 +1009,7 @@ function ui() {
   main.innerHTML =
     nav +
     `
-<article><header class="title"><div class="row">${btn("projects", "Disc3", esc(p.name), "name")}${btn("undo", "Undo2") + btn("redo", "Redo2")}</div><div class="row">${btn("jam", "Jam", jam ? "Save jam" : "Jam", jam ? "active" : "") + btn("song", "Sparkles", "Generate Song", "primary")}</div></header>
+<article><header class="title"><div class="row">${btn("projects", "Disc3", esc(p.name), "name")}${btn("undo", "Undo2") + btn("redo", "Redo2")}</div><div class="row">${btn("jam", "Jam", jam ? "Save jam" : "Jam", jam ? "active" : "") + btn("empty", "", "Empty Project") + btn("song", "Sparkles", "Generate Song", "primary")}</div></header>
 <div class="bar row">${select(
       "section",
       si,
@@ -871,8 +1082,13 @@ async function projects() {
       demos.map((x, i) => btn("demo:" + i, "FileMusic", x, "wide")).join(""),
   );
 }
-function songDialog() {
+function songDialog(empty = false) {
   songOptions = {
+    empty,
+    name: "",
+    key: s().key,
+    scale: s().scale,
+    meter: s().meter,
     style: s().style,
     blend: s().blend,
     bpm: s().bpm,
@@ -883,8 +1099,9 @@ function songDialog() {
     catchiness: s().catchiness ?? 76,
   };
   modal(
-    "Generate Song",
+    empty ? "Empty Project" : "Generate Song",
     '<div class="grid">' +
+      field("Название", '<input data-f="o:name" placeholder="Untitled">') +
       field(
         "Стиль",
         select("o:style", songOptions.style, Object.keys(styles)),
@@ -901,10 +1118,17 @@ function songDialog() {
       field("Секунды", num("o:seconds", 150, 5, 600)) +
       field("BPM", num("o:bpm", s().bpm, 40, 300)) +
       field("Seed", num("o:seed", songOptions.seed, 0, 2147483647)) +
-      field("Тональность", esc(keys[s().key] + " · " + s().scale)) +
-      '</div><p>Текст для куплетов и припевов. Новая песня сохранится отдельно.</p><textarea data-f="o:lyrics">' +
-      esc(songOptions.lyrics) +
-      "</textarea>" +
+      field("Тональность", select("o:key", s().key, keys, true)) +
+      field("Лад", select("o:scale", s().scale, Object.keys(scales))) +
+      field(
+        "Размер",
+        select("o:meter", s().meter, [...new Set([...meters, s().meter])]),
+      ) +
+      (empty
+        ? "</div>"
+        : '</div><p>Текст для куплетов и припевов. Новая песня сохранится отдельно.</p><textarea data-f="o:lyrics">' +
+          esc(songOptions.lyrics) +
+          "</textarea>") +
       btn("compose", "Sparkles", "Создать проект", "primary"),
   );
 }
@@ -1016,11 +1240,94 @@ async function action(str: string) {
   let [a, arg, extra] = str.split(":"),
     i = Number(arg),
     z = s();
+  if (a === "whole" || a === "local") {
+    whole = a === "whole";
+    ui();
+    return;
+  }
+  if (a === "empty") return songDialog(true);
+  if (
+    [
+      "inherit",
+      "gen",
+      "mutate",
+      "lock",
+      "lockAll",
+      "clear",
+      "on",
+      "sing",
+    ].includes(a)
+  ) {
+    if (a === "sing" && !z.lyrics.trim()) throw Error("Введите текст");
+    if (a === "sing") i = 6;
+    checkpoint();
+    const targets =
+      whole && ["gen", "mutate", "sing"].includes(a) ? p.sections : [z];
+    for (const part of targets) {
+      if (a === "lockAll") {
+        part.locked.fill(!part.locked.every(Boolean));
+        continue;
+      }
+      if (a === "lock") {
+        part.locked[i] = !part.locked[i];
+        continue;
+      }
+      if (part.locked[i]) continue;
+      if (a === "on") {
+        part.on[i] = !part.on[i];
+        if (dialog.open) edit();
+        enqueue(part, i, 0);
+        continue;
+      }
+      if (a === "clear") {
+        part.notes[i] = [];
+        dirty.get(part)?.delete(i);
+        enqueue(part, i, 0);
+        continue;
+      }
+      if (a === "inherit") {
+        inherit(part, i);
+        if (i === 6 && !part.locked[7]) {
+          inherit(part, 7);
+          if (part.notes[7].length) enqueue(part, 7, 1);
+        }
+        if (!part.notes[i].length) continue;
+      }
+      if (a === "sing" && !part.lyrics.trim()) continue;
+      if (a === "gen" || a === "mutate") part.rev[i]++;
+      if (a === "gen" || a === "sing") part.on[i] = true;
+      enqueue(part, i, a === "mutate" ? 2 : 1);
+      if (a === "sing" && !part.locked[7] && (!p.empty || part.on[7]))
+        enqueue(part, 7, 1);
+    }
+    changed();
+    ui();
+    flush();
+    return;
+  }
   if (a.startsWith("lab")) return labAction(a, i);
   if (a === "close") {
     dialog.close();
     ui();
     return;
+  }
+  if (
+    [
+      "save",
+      "json",
+      "wav",
+      "mp3",
+      "midi",
+      "projects",
+      "compose",
+      "load",
+      "copy",
+      "new",
+      "band",
+    ].includes(a)
+  ) {
+    await flush();
+    while (running) await new Promise((r) => setTimeout(r, 20));
   }
   if (a === "save") {
     await save();
@@ -1071,7 +1378,7 @@ async function action(str: string) {
     return;
   }
   if (a === "section" || a === "cell") {
-    if (playing) stop();
+    if (playing && tab === 4) stop();
     si = i;
     paused = 0;
     if (extra !== undefined) {
@@ -1263,7 +1570,9 @@ async function action(str: string) {
             blend: "",
           }
         : songOptions;
-    let q = project("Forge " + o.seed);
+    let q = project(
+      o.name?.trim() || (o.empty ? "Untitled" : "Forge " + o.seed),
+    );
     q.seed = o.seed;
     let list = arrange(
       o.style,
@@ -1272,9 +1581,9 @@ async function action(str: string) {
       o.seed,
       o.blend,
       o.lyrics,
-      z.key,
-      z.scale,
-      z.meter,
+      +(o.key ?? z.key),
+      o.scale ?? z.scale,
+      o.meter ?? z.meter,
     );
     if (o.mood)
       for (const part of list) {
@@ -1282,7 +1591,29 @@ async function action(str: string) {
         part.catchiness = o.catchiness;
         part.motif = contour(part.style, q.seed, part.mood);
       }
-    q.sections = await job({ list, ids: order });
+    if (o.empty) {
+      q.empty = true;
+      const proto = Object.assign(section(o.style, o.seed), {
+        bpm: o.bpm,
+        meter: o.meter,
+      });
+      const unit = duration(proto) / proto.bars;
+      let bars = Math.max(1, Math.round(o.seconds / unit));
+
+      for (let j = 0; bars > 0; j++) {
+        const part = structuredClone(list[Math.min(j, list.length - 1)]);
+        part.bpm = o.bpm;
+        part.meter = o.meter;
+        part.lyrics = "";
+        part.bars = Math.min(
+          bars,
+          Math.max(1, Math.floor(60 / unit)),
+          Math.max(1, Math.round(bars / Math.max(1, list.length - j))),
+        );
+        bars -= part.bars;
+        q.sections.push(part);
+      }
+    } else q.sections = await job({ list, ids: order });
     q.mix[4].program = [89, 48, 4, 81, 18, 87, 11, 110, 52, 0][list[0].mode[4]];
     activate(q);
     return;
@@ -1318,13 +1649,6 @@ async function action(str: string) {
       Object.assign(z, structuredClone(presets[i]));
       await regen(order);
     }
-    if (a === "lockAll") z.locked.fill(!z.locked.every(Boolean));
-    if (a === "lock") z.locked[i] = !z.locked[i];
-    if (a === "on") {
-      z.on[i] = !z.on[i];
-      if (dialog.open) edit();
-    }
-    if (a === "clear" && !z.locked[i]) z.notes[i] = [];
     if (a === "paste" && !z.locked[i]) {
       if (!clip || clip.i !== i || ticks(clip.a) !== ticks(z))
         throw Error("Скопируйте ту же дорожку с равным числом долей");
@@ -1339,13 +1663,6 @@ async function action(str: string) {
       p.sections.splice(++si, 0, continuation);
     }
     if (a === "band") await regen(order);
-    if (a === "gen" || a === "mutate") await regen([i], true, a === "mutate");
-    if (a === "sing") {
-      if (z.locked[6]) throw Error("Снимите замок с вокала");
-      if (!z.lyrics.trim()) throw Error("Введите текст");
-      await regen([6, 7], false);
-      s().on[6] = true;
-    }
     if (a === "remove" && p.sections.length > 1) {
       p.sections.splice(si, 1);
       si = Math.max(0, si - 1);
@@ -1366,7 +1683,8 @@ async function action(str: string) {
         n.motif = n.motif.slice(4).concat(n.motif.slice(0, 4));
         n.chords = n.chords.slice(2).concat(n.chords.slice(0, 2));
       }
-      if (!["duplicate", "riff"].includes(a)) {
+      if (a === "add") tracks.forEach((_, j) => inherit(n, j));
+      if (!["duplicate", "riff"].includes(a) && !(p.empty && a === "add")) {
         n.rev = n.rev.map((x) => x + 1);
         [n] = await job({ list: [n], ids: order, mutate: a === "variation" });
       }
@@ -1376,12 +1694,6 @@ async function action(str: string) {
   ui();
   changed();
   if (a === "add") edit();
-  if (a === "sing") {
-    tell("CHIMERA • синтез…", 30000);
-    render(s())
-      .then(() => tell("Вокал готов"))
-      .catch(tell);
-  }
 }
 async function run(fn: () => Promise<any>) {
   if (busy) {
@@ -1408,8 +1720,16 @@ document.oninput = (e) => {
   if (el.type === "range") {
     el.nextElementSibling.textContent = el.value;
     let [f, i, k] = el.dataset.f.split(":");
+    if (f === "param") {
+      if (!el.dataset.drag) {
+        checkpoint();
+        el.dataset.drag = "1";
+      }
+      changeTrack(ti, "p:" + i, +el.value);
+    }
     if (f === "mix" && ["gain", "pan"].includes(k) && buses[+i]) {
-      if (k === "gain") buses[+i].g.gain.value = +el.value / 100;
+      if (k === "gain")
+        buses[+i].g.gain.value = level(p, +i) ? +el.value / 100 : 0;
       else buses[+i].pan.pan.value = +el.value / 100;
     }
   }
@@ -1424,6 +1744,45 @@ document.onchange = (e) =>
       el.type === "number" || el.type === "range"
         ? clamp(Math.round(+el.value), +el.min, +el.max)
         : el.value;
+    if (f === "param" && el.dataset.drag) {
+      delete el.dataset.drag;
+      return;
+    }
+    if (f === "param" || f === "mode" || f === "tuning") {
+      checkpoint();
+      changeTrack(ti, f === "param" ? "p:" + i : f, f === "tuning" ? v : +v);
+      if (f === "mode" && ti === 4 && whole) modePrograms(a);
+      return;
+    }
+    const vocal = {
+      vMode: "mode",
+      vAgg: "p:1",
+      vDensity: "p:4",
+      harmony: "mode",
+      pitch: f,
+      vibrato: f,
+      rough: f,
+      expression: f,
+      voice: f,
+      backVoice: f,
+    };
+    if (Object.hasOwn(vocal, f)) {
+      checkpoint();
+      changeTrack(["backVoice", "harmony"].includes(f) ? 7 : 6, vocal[f], +v);
+      return;
+    }
+    if (f === "mix") {
+      checkpoint();
+      p.mix[+i][k] = +v;
+      balance();
+      changed();
+      if (!["gain", "pan"].includes(k)) {
+        for (const part of p.sections)
+          if (part.notes[+i].length) enqueue(part, +i, 0);
+        flush();
+      }
+      return;
+    }
     if (f === "lab") return labChange(i, v);
     if (f === "labSeconds") {
       labSeconds = v;
@@ -1443,15 +1802,6 @@ document.onchange = (e) =>
     try {
       if (f === "name") p.name = v || "Untitled";
       else if (f === "master") p.master = v;
-      else if (f === "mix") p.mix[+i][k] = +v;
-      else if (f === "param") a.params[ti][+i] = +v;
-      else if (f === "mode") {
-        a.mode[ti] = +v;
-        if (ti === 4) modePrograms(a);
-      } else if (f === "vMode") a.mode[6] = +v;
-      else if (f === "harmony") a.mode[7] = +v;
-      else if (f === "vAgg") a.params[6][1] = +v;
-      else if (f === "vDensity") a.params[6][4] = +v;
       else if (f === "note") {
         if (a.locked[6]) throw Error("Вокал заблокирован");
         let n = a.notes[6][noteIndex];
@@ -1502,7 +1852,8 @@ document.onchange = (e) =>
       ) {
         if (a.locked.some(Boolean))
           tell("Заблокированные ноты сохранены. Проверьте гармонию.");
-        await regen(f === "mode" ? [ti] : order, false);
+        const ids = p.empty ? order.filter((i) => a.notes[i].length) : order;
+        if (ids.length) await regen(ids, false);
       }
       balance();
       changed();

@@ -1,6 +1,6 @@
 {
   "name": "riff-forge",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "",
   "scripts": {
     "build": "tsc --noEmit && vite build --base=./ && node cache.mjs",

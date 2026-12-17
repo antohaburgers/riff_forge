@@ -154,7 +154,18 @@ export function assess(s: Section) {
     "Experimental",
     "Black Metal",
   ].includes(s.style);
+  const collision =
+    s.on[6] && s.on[5]
+      ? s.notes[5].filter((n) =>
+          s.notes[6].some((v) => v.t < n.t + n.d && n.t < v.t + v.d),
+        ).length / Math.max(1, s.notes[5].length)
+      : 0;
+  const crowd =
+    [...byBeat.values()].filter((notes) => notes.length > 6).length /
+    Math.max(1, byBeat.size);
   const score =
+    -14 * collision -
+    9 * crowd +
     0.76 * s.cell.score +
     6 * sync +
     5 * recall +

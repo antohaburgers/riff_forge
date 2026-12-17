@@ -1,3 +1,4 @@
+import { theme, groupGrid } from "./catalog.ts";
 import { gallops, melodyPath } from "./theory.ts";
 import {
   bar,
@@ -77,21 +78,15 @@ const mean = (a: number[]) =>
   a.reduce((x, y) => x + y, 0) / Math.max(1, a.length);
 const gap = (a: number, b: number) => Math.abs(a - b);
 export function contour(style: string, seed: number, mood = "По жанру") {
-  const r = rand(seed),
-    [_, intervals, , , dir] = grammar[style];
+  const dir = grammar[style][4];
   const moving = moods[mood] as number[];
   if (moving?.length) return moving.slice();
-  const notes = [0],
-    top = dir > 0 ? 4 : 2;
-  for (let j = 1; j < 7; j++) {
-    let prev = notes.at(-1),
-      delta = intervals[Math.floor(r() * intervals.length)];
-    if (j === 1) delta = dir * (r() < 0.5 ? 1 : 2);
-    if (j === 4) delta = top - prev;
-    if (j >= 5) delta = prev > 1 ? -1 : prev < 0 ? 1 : 0;
-    notes.push(clamp(prev + delta, -2, 6));
-  }
-  return notes.concat(0);
+  const cell = theme(style, seed).degrees;
+  const head = Array.from(
+    { length: 4 },
+    (_, i) => dir * (cell[i % cell.length] - cell[0]),
+  );
+  return [...head, head[1] + dir, head[2], head[2] < 0 ? -1 : 1, 0];
 }
 
 // Generate a population of two-bar phrases. Keep a second generation of
@@ -158,6 +153,17 @@ export function audition(
       2 * resolution -
       8 * gap(features[4], chords * 0.45) -
       (new Set(steps).size < 2 && n > 2 ? 14 : 0);
+    // Reward a recognizable opening and a different answer.
+    const split = pos.findIndex((t) => t >= len);
+    if (split > 1) {
+      const same = steps
+        .slice(0, split)
+        .filter(
+          (d, j) => steps[j + split] === d && pos[j + split] === pos[j] + len,
+        ).length;
+      score += 6 - 10 * Math.abs(same / split - 0.65);
+      if (steps.at(-1) === 0 && steps.at(-2) !== 0) score += 3;
+    }
     if (taste)
       score += features.reduce(
         (sum, v, j) => sum + (v - 0.4) * (taste.weight[j] || 0) * 6,
@@ -186,7 +192,29 @@ export function audition(
       !s.mode[0] &&
       mode !== 4 &&
       ["Melodic Death Metal", "Power Metal"].includes(s.style);
-    if (displaced && len >= 480) {
+    if (
+      trial < 18 &&
+      !s.mode[0] &&
+      !displaced &&
+      !singingRiff &&
+      len >= 480 &&
+      mode !== 2
+    ) {
+      const cell = theme(s.blend || s.style, s.seed + Math.floor(trial / 6));
+      for (let b = 0; b < 2; b++)
+        for (const [j, x] of cell.rhythm.entries()) {
+          const t = Math.round((x.step * len) / 16);
+          const tail = b && j === cell.rhythm.length - 1;
+          pos.push(b * len + t);
+          steps.push(tail ? 0 : shape[j % 4]);
+          chord.push(!j || r() < chords * 0.45);
+          if (!tail && x.dur >= 4 && r() < dense * (1 - rest)) {
+            pos.push(b * len + t + Math.round(len / 8));
+            steps.push(0);
+            chord.push(false);
+          }
+        }
+    } else if (displaced && len >= 480) {
       const cycle =
         s.style === "Groove Metal" ? pick([6, 8, 8]) : pick([5, 7, 7, 9, 11]);
       const cuts = [0, pick([2, 3])];
@@ -197,16 +225,22 @@ export function audition(
       const pattern = cuts.map((_, j) =>
         j === 0 || r() < pedal * 0.65 ? 0 : pick(shape.slice(1, 6)),
       );
-      for (let start = pickup; start * unit < 2 * len; start += cycle * scale) {
-        for (let j = 0; j < cuts.length; j++) {
-          const t = (start + cuts[j] * scale) * unit;
-          if (t >= 2 * len || (j && r() < rest * 0.5)) continue;
-          pos.push(t);
-          steps.push(
-            t + cycle * unit >= 2 * len && j ? pick([1, 2, -1]) : pattern[j],
-          );
-          chord.push(!j && r() < chords * 0.65);
-        }
+      const mask = Array.from({ length: cycle }, (_, i) =>
+        cuts.includes(i) ? "x" : "-",
+      ).join("");
+      for (const { t, index } of groupGrid(
+        mask,
+        unit * scale,
+        pickup * unit,
+        2 * len,
+      )) {
+        const j = index % cuts.length;
+        if (j && r() < rest * 0.5) continue;
+        pos.push(t);
+        steps.push(
+          t + cycle * unit >= 2 * len && j ? pick([1, 2, -1]) : pattern[j],
+        );
+        chord.push(!j && r() < chords * 0.65);
       }
     } else if (singingRiff && len >= 480) {
       // A repeated melodic call separated by low-string strokes, then
@@ -418,6 +452,13 @@ export function rhythm(s: Section, cell: Cell): Note[] {
       let t = cell.pos[j] - answer * len;
       if (t < 0 || t >= len) continue;
       if (s.kind === "Outro" && last && t) continue;
+      if (
+        (s.kind === "Solo" || (s.lyrics.trim() && s.on[6])) &&
+        t % 480 &&
+        j % 2 &&
+        s.bars > 1
+      )
+        continue;
       let next = Math.min(len, (cell.pos[j + 1] ?? 2 * len) - answer * len);
       let d = cell.steps[j];
       if (contrast && t > 0 && r() > sticky * 0.7) d = s.motif[(j + 3) % 8];
@@ -472,11 +513,18 @@ export function rhythm(s: Section, cell: Cell): Note[] {
         note = root + degree(s, s.chords[(b + 1) % s.chords.length]) - 1;
         if (note < floor) note += 12;
       }
+      // RiffFoundry grouping accents run independently of the bar.
+      const group = styles[s.blend || s.style][5];
+      const groupHead =
+        displaced && Math.round((b * len + t) / 120) % group === 0;
       const accented = melodicPedal
         ? d !== 0
-        : t % 480 === 0 || cell.chord[j] || next - t >= 360;
+        : groupHead || t % 480 === 0 || cell.chord[j] || next - t >= 360;
       const mute =
-        d === 0 && (melodicPedal || displaced || t !== 0) && release < 0.9;
+        !groupHead &&
+        d === 0 &&
+        (melodicPedal || displaced || t !== 0) &&
+        release < 0.9;
       const offset = t ? Math.floor(human * r() * 14) : 0;
       const span = s.kind === "Outro" && last ? len : next - t - offset;
       const dur = Math.max(
@@ -504,7 +552,11 @@ export function rhythm(s: Section, cell: Cell): Note[] {
         n: note,
         i: 0,
         v,
-        a: mute ? "mute" : s.mode[0] === 2 ? "tremolo" : "open",
+        a: mute
+          ? "mute"
+          : (s.mode[0] || styles[s.style][0]) === 2 && !melodicPedal
+            ? "tremolo"
+            : "open",
       };
       result.push(x);
       if (cell.chord[j] || (s.kind === "Outro" && last))

@@ -1,3 +1,4 @@
+import { theme, roots, kicks } from "./catalog.ts";
 import { harmonize, phrase } from "./theory.ts";
 import { audition, contour, rhythm, follow, type Cell } from "./phrases.ts";
 import type { Syllable } from "./types";
@@ -224,6 +225,8 @@ export function progression(style: string, seed: number, chorus = false) {
 export function section(style = "Folk Metal", seed = 42, kind = "Verse") {
   let [, kit, k] = styles[style];
   return {
+    themeSeed: seed,
+    overrides: {} as Record<string, boolean>,
     kind,
     style,
     blend: "",
@@ -267,6 +270,8 @@ export function section(style = "Folk Metal", seed = 42, kind = "Verse") {
 export type Section = ReturnType<typeof section>;
 export function project(name: string) {
   return {
+    globals: {} as Record<string, string | number>,
+    empty: false,
     name,
     seed: 42,
     master: 75,
@@ -378,12 +383,19 @@ export function generate(s: Section, i: number, sy: Syllable[] = []) {
         (y) => 1 + (y.nucleus.stress ? 0.38 : 0) + (y.phraseEnd ? 0.8 : 0),
       ),
       sum = weights.reduce((a, b) => a + b, 0),
+      span = Math.min(
+        end,
+        Math.ceil(
+          (sum * clamp(240 + s.bpm * 1.1 - 130 * dense, 180, 480)) / len,
+        ) * len,
+      ),
+      phraseStart = 0,
       pos = 0,
       prev = -1;
     sy.forEach((y, j) => {
-      let t = Math.round((pos * end) / sum / 60) * 60;
+      let t = Math.round((pos * span) / sum / 60) * 60;
       pos += weights[j];
-      let next = Math.round((pos * end) / sum / 60) * 60;
+      let next = Math.round((pos * span) / sum / 60) * 60;
       let snap = (m === 0 ? riff : s.notes[3].filter((x) => x.n === 36)).find(
         (x) => x.t > prev + 80 && Math.abs(x.t - t) < 60,
       );
@@ -394,7 +406,12 @@ export function generate(s: Section, i: number, sy: Syllable[] = []) {
         c = at(s, b),
         strong = y.nucleus.stress || t % 480 < 50;
       const prevNote = out.at(-1)?.n ?? 48 + s.key;
-      const step = motif[(j + s.rev[i] * 2) % 8];
+      const local = j - phraseStart;
+      const step = y.phraseEnd
+        ? 0
+        : motif[(local + s.rev[i] * 2) % 8] +
+          (strong && j >= sy.length * 0.6 && j < sy.length * 0.85 ? 2 : 0);
+      if (y.phraseEnd) phraseStart = j + 1;
       const home = 48 + s.key + (m === 2 ? 5 : 0);
       let n = follow(
         s,
@@ -456,6 +473,11 @@ export function generate(s: Section, i: number, sy: Syllable[] = []) {
         acc = riff.filter(local),
         tone = (k: number) => pitch(c + k);
       if (i === 1) {
+        if (!s.notes[0].length) {
+          for (let t = 0; t < len; t += 480)
+            add(start + t, base + (m === 2 ? 7 : 0), 380, 86);
+          continue;
+        }
         for (let x of s.notes[0].filter(local)) {
           if (foreground && m >= 2 && x.v < 96) continue;
           if ((m > 1 && x.a === "fifth") || (m >= 6 && x.v < 90)) continue;
@@ -489,16 +511,11 @@ export function generate(s: Section, i: number, sy: Syllable[] = []) {
         let kit = m;
         if (b % 4 === 0) add(start, 49, 200, kit === 9 ? 58 : 104);
         // Follow accents even off the 16th-note grid, including triplets.
-        const attacks = acc.filter((x) => x.v >= 86 && x.t > start + 50);
-        if ([0, 3, 5, 6, 7, 8].includes(kit))
-          for (let x of attacks) {
-            let off = x.t - start;
-            if (
-              (kit === 6 || kit === 7 || r() < dense) &&
-              (!fill || off < len - 480) &&
-              !(kit === 0 && Math.abs(off - 960) < 24)
-            )
-              add(x.t, 36, 90, 104);
+        const lockedKick = acc.length && [0, 3, 5, 6, 7, 8].includes(kit);
+        if (lockedKick)
+          for (const t of kicks(acc, start, dense, r)) {
+            if (!fill || t < start + len - 480)
+              add(t, 36, 95, (t - start) % 480 < 25 ? 116 : 101);
           }
         for (let u = 0, j = 0; u < len; u += 120, j++) {
           let t = start + u,
@@ -517,15 +534,16 @@ export function generate(s: Section, i: number, sy: Syllable[] = []) {
             continue;
           }
           if (
-            (j === 0 &&
+            !lockedKick &&
+            ((j === 0 &&
               (![3, 5, 7].includes(kit) ||
                 !riff.length ||
                 acc.some((x) => x.t - start < 26))) ||
-            kit === 1 ||
-            (kit === 2 && j % 2 === 0) ||
-            (kit === 4 && j % 4 === 0) ||
-            (kit === 7 && !riff.length && j % cycle === 0) ||
-            (kit === 0 && j % 8 === 0)
+              kit === 1 ||
+              (kit === 2 && j % 2 === 0) ||
+              (kit === 4 && j % 4 === 0) ||
+              (kit === 7 && !riff.length && j % cycle === 0) ||
+              (kit === 0 && j % 8 === 0))
           )
             add(t, 36, 95, j % 4 ? 99 : 117);
           if (
@@ -552,7 +570,7 @@ export function generate(s: Section, i: number, sy: Syllable[] = []) {
       }
       if (i === 2) {
         let source = m === 2 ? drums.filter(local) : acc;
-        if ([0, 2, 4].includes(m))
+        if (source.length && [0, 2, 4].includes(m))
           for (let x of source) {
             if (m !== 0 && x.v < 83 && r() > dense) continue;
             let n = m === 2 ? base : x.n;
@@ -669,7 +687,24 @@ export function generate(s: Section, i: number, sy: Syllable[] = []) {
             );
           },
         );
-        const events = phrase(s.style, s.seed + s.rev[i], b, len, unit, line);
+        const cell = theme(s.blend || s.style, s.themeSeed ?? s.seed);
+        const events =
+          !fast && m !== 4 && b % 4 !== 3
+            ? cell.rhythm
+                .slice(0, b % 4 === 1 ? 3 : undefined)
+                .map(({ step, dur }, j) => ({
+                  t: Math.round((step * len) / 16),
+                  d: Math.round((dur * len) / 16),
+                  n: line[j],
+                }))
+            : phrase(
+                s.blend && b % 2 ? s.blend : s.style,
+                s.seed + s.rev[i],
+                b,
+                len,
+                unit,
+                line,
+              );
         if (last) {
           const endAt = Math.floor(len / 2);
           while (events.length && events.at(-1).t >= endAt) events.pop();
@@ -721,7 +756,15 @@ export function generate(s: Section, i: number, sy: Syllable[] = []) {
             n,
             Math.min(len - u, event.d * (m === 2 ? 1 : 0.76 + mel * 0.21)),
             singing ? 60 : 96,
-            j === 0 ? "bend" : fast && j % 5 === 4 ? "slide" : "legato",
+            j === 0 && b % 4 === 3
+              ? "bend"
+              : fast && j % 5 === 4
+                ? "slide"
+                : fast && Math.abs(n - prev) <= 2
+                  ? n > prev
+                    ? "hammer"
+                    : "pull"
+                  : "legato",
           );
         }
       }
@@ -777,6 +820,7 @@ export function arrange(
       scale,
       meter,
       blend,
+      themeSeed: seed,
       motif,
       energy: [42, 72, 80, 98, 59, 96, 94, 45, 58, 83][k],
     });
@@ -827,7 +871,29 @@ export function arrange(
       1,
       Math.round(((seconds * weight[k]) / w / duration(s)) * 4),
     );
-    if (j > 3 && k === 1) s.rev[0] = 1;
+    if (
+      [0, 3, 4, 8].includes(k) &&
+      /Folk|Power|Progressive|Symphonic|Melodic|Heavy/.test(style + blend)
+    )
+      s.chords = roots(scale, s.kind.toLowerCase(), blend || style);
+    if (k === 8 || k === 6 || k === 3) {
+      const base = s.chords;
+      s.chords = Array.from(
+        { length: s.bars },
+        (_, b) => base[b % base.length],
+      );
+      s.chords[s.bars - 1] = 0;
+      if (s.bars > 3) s.chords[s.bars - 2] = 4;
+    }
+    if (k === 1 && j > 3) {
+      s.rev[3]++;
+      s.on[1] = false;
+    }
+    if (k === 3 && !lyrics) s.on[5] = true;
+    if (k === 6 || k === 0 || (k === 1 && s.lyrics)) s.on[1] = false;
+    if (k === 1 && !lyrics && j === 1) s.on[4] = false;
+    if (k === 3 && j > 8) s.energy = 100;
+    if (k === 8) s.on[8] = false;
     return s;
   });
   return result.flatMap((a) => {

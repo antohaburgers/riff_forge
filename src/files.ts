@@ -78,7 +78,9 @@ export function midi(p: Project) {
                   ? 0
                   : n.a === "vibrato"
                     ? Math.round(800 * Math.sin(j * 2))
-                    : (j - 11) * 350,
+                    : n.a === "bend"
+                      ? Math.round(3200 * Math.sin((Math.PI * j) / 12))
+                      : -Math.max(0, 5 - j) * 1050,
             });
       }
     });

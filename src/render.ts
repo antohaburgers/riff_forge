@@ -133,7 +133,12 @@ function sing(s: Section, i: number, size: number) {
     x.engine_free(h);
   }
 }
-async function render(s: Section, mix: Project["mix"]) {
+async function render(
+  s: Section,
+  mix: Project["mix"],
+  only?: number,
+  sparse = false,
+) {
   let size = Math.round(duration(s) * rate);
   if (size > rate * 100)
     throw Error("Секция длиннее 100 с. Уменьшите число тактов.");
@@ -145,18 +150,45 @@ async function render(s: Section, mix: Project["mix"]) {
   let synth = engine;
   synth.reset();
   let events: { t: number; fn: () => void }[] = [];
-  let data = tracks.map(() => new Float32Array(size));
+  let data = tracks.map(
+    (_, i) =>
+      new Float32Array(
+        (only === undefined || only === i) &&
+          (!sparse || (s.on[i] && s.notes[i].length))
+          ? size
+          : 0,
+      ),
+  );
   let channels = [0, 1, 2, 9, 4, 5, 6, 7, 8];
   try {
     for (let i of [0, 1, 2, 3, 4, 5, 8]) {
-      if (!s.on[i]) continue;
+      if (!s.on[i] || !data[i].length) continue;
       let ch = channels[i];
       synth.programChange(ch, i === 1 && s.mode[1] === 8 ? 27 : mix[i].program);
       for (let n of s.notes[i]) {
         let t = Math.round(n.t * sec(s) * rate),
           d = Math.round(n.d * sec(s) * rate);
+        if (n.a === "mute") d = Math.min(d, Math.round(rate * 0.085));
+        if (n.a === "staccato") d = Math.round(d * 0.55);
         events.push(
-          { t, fn: () => synth.noteOn(ch, n.n, n.v) },
+          {
+            t,
+            fn: () =>
+              synth.noteOn(
+                ch,
+                n.n,
+                Math.round(
+                  n.v *
+                    (n.a === "mute"
+                      ? 0.83
+                      : n.a === "hammer"
+                        ? 0.85
+                        : n.a === "pull"
+                          ? 0.72
+                          : 1),
+                ),
+              ),
+          },
           { t: t + d, fn: () => synth.noteOff(ch, n.n) },
         );
         if (n.a === "bend" || n.a === "slide" || n.a === "vibrato") {
@@ -170,7 +202,9 @@ async function render(s: Section, mix: Project["mix"]) {
                     Math.floor(
                       n.a === "vibrato"
                         ? 800 * Math.sin(k * 2)
-                        : -(11 - k) * 350,
+                        : n.a === "bend"
+                          ? 3200 * Math.sin((Math.PI * k) / 12)
+                          : -Math.max(0, 5 - k) * 1050,
                     ),
                 ),
             });
@@ -184,7 +218,7 @@ async function render(s: Section, mix: Project["mix"]) {
       l = block(),
       r = block(),
       e = 0;
-    for (let t = 0; t < size; t += 128) {
+    for (let t = 0; events.length && t < size; t += 128) {
       while (events[e]?.t <= t + 64) events[e++].fn();
       for (let pair of outs) {
         pair[0].fill(0);
@@ -192,6 +226,7 @@ async function render(s: Section, mix: Project["mix"]) {
       }
       synth.process(l.fill(0), r.fill(0), 0, 128, outs);
       for (let i of [0, 1, 2, 3, 4, 5, 8]) {
+        if (!data[i].length) continue;
         let [a, b] = outs[channels[i]];
         for (let k = 0; k < 128 && t + k < size; k++)
           data[i][t + k] = (a[k] + b[k]) * 0.85;
@@ -201,11 +236,11 @@ async function render(s: Section, mix: Project["mix"]) {
     synth.stopAll(true);
   }
   for (let i of [6, 7])
-    if (s.on[i] && s.notes[i].length) {
+    if (data[i].length && s.on[i] && s.notes[i].length) {
       if (!x) await initVoice();
       data[i] = sing(s, i, size);
     }
-  if (s.on[8]) {
+  if (data[8].length && s.on[8]) {
     let random = rand(s.seed + s.rev[8]),
       m = s.mode[8];
     for (let n of s.notes[8]) {
@@ -262,7 +297,7 @@ async function task(q: any) {
     return b.presets.map((p) => [p.program, p.name, p.isGMGSDrum]);
   }
   if (q.lab) return shortlist(q.lab, q.taste, q.parent, q.mate);
-  if (q.mix) return render(q.s, q.mix);
+  if (q.mix) return render(q.s, q.mix, q.only, q.sparse);
   for (let s of q.list as Section[]) {
     // Translate the chorus contour into local scale degrees for the opening of a solo.
     let sy: Syllable[] = [];
