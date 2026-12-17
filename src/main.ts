@@ -1,3 +1,9 @@
+import { appendGuitar, studioSettings } from "./midigen/studio";
+import type { Event as MidiGenEvent } from "./midigen/events";
+declare const __RIFF_VERSION__: string;
+declare const __RIFF_BUILD__: string;
+const appVersion = `v${__RIFF_VERSION__}${__RIFF_BUILD__ ? " · " + __RIFF_BUILD__ : ""}`;
+document.title = `RIFF FORGE ${appVersion}`;
 import { section } from "./music";
 const worker = new Worker(new URL("./render.ts", import.meta.url), {
   type: "module",
@@ -613,7 +619,7 @@ function deadline<T>(task: Promise<T>, ms: number, message: string) {
     );
   });
 }
-async function play(voice = false, infinite = false, audition?: Section) {
+async function play(voice = false, infinite = false, audition?: Section, repeatAudition = labLoop) {
   let offset = voice || audition ? 0 : paused;
   stop();
   let run = token;
@@ -686,7 +692,7 @@ async function play(voice = false, infinite = false, audition?: Section) {
       count++;
       if (
         audition
-          ? !labLoop
+          ? !repeatAudition
           : voice || (!jam && !loop && i === p.sections.length - 1)
       )
         break;
@@ -778,6 +784,7 @@ function actions(i: number) {
     btn("gen:" + i, "RefreshCw", "Regenerate", "primary") +
     btn("mutate:" + i, "Shuffle", "Mutate") +
     btn("extend:" + i, "ArrowRight", "Continue") +
+    ([0, 1].includes(i) ? btn("midigen:" + i, "Sparkles", "Продолжить рифф · MidiGen") : "") +
     btn(
       "lock:" + i,
       s().locked[i] ? "Lock" : "LockOpen",
@@ -1080,7 +1087,7 @@ function ui() {
   if ($("#roll")) scroll = $("#roll").scrollLeft;
   let a = s(),
     top = $("article")?.scrollTop || 0;
-  let nav = `<nav><strong>${icon("AudioLines")}RIFF <em>FORGE</em></strong>${btn("labEnter", "", "RIFF LAB", tab === 4 ? "chosen" : "labBtn")}${labels.map((v, j) => btn("tab:" + j, "", v, tab === j ? "chosen" : "")).join("")}<span></span>${tab === 4 ? btn("tab:0", "X") : btn("projects", "FolderOpen") + btn("save", "Save") + btn("export", "Download")}</nav>`;
+  let nav = `<nav><strong>${icon("AudioLines")}RIFF <em>FORGE</em></strong><small class="app-version">${appVersion}</small>${btn("labEnter", "", "RIFF LAB", tab === 4 ? "chosen" : "labBtn")}${labels.map((v, j) => btn("tab:" + j, "", v, tab === j ? "chosen" : "")).join("")}<span></span>${tab === 4 ? btn("tab:0", "X") : btn("projects", "FolderOpen") + btn("save", "Save") + btn("export", "Download")}</nav>`;
   if (tab === 4) {
     main.innerHTML = nav + "<article>" + labView();
     draw();
@@ -1124,6 +1131,147 @@ async function regen(ids: number[], vary = true, mutate = false) {
 }
 const entry = (f: string, v: string) =>
   `<input data-f="${f}" value="${esc(v)}">`;
+let midiGenWorker: Worker | undefined;
+
+function openMidiGen(track: number) {
+  const source = s();
+  if (source.locked[track]) throw Error("Сначала снимите замок с гитарной дорожки.");
+  if (!source.notes[track].length) throw Error("Сначала добавьте ноты на выбранную гитарную дорожку.");
+  const sourceProject = p;
+  const sourceNotes = JSON.stringify(source.notes[track]);
+  const snapshot = structuredClone(source);
+  const program = p.mix[track].program;
+  modal("Продолжить рифф · MidiGen", `
+    <form class="midigen-form">
+      <p>Модель продолжит последние 64 ноты выбранной гитары. При первом запуске скачает 209 МБ весов.</p>
+      <div class="grid">
+        <label>Новые ноты <input name="count" type="number" min="1" max="128" value="32" required></label>
+        <label>Seed <input name="seed" type="number" min="0" max="4294967295" value="${random() >>> 0}" required></label>
+      </div>
+      <div class="row wrap">
+        <button type="submit" class="primary">Сгенерировать</button>
+        <button type="button" name="cancel" disabled>Stop</button>
+        <button type="button" name="listen" disabled>Послушать в миксе</button>
+        <button type="button" name="insert" disabled>Вставить</button>
+      </div>
+      <p role="status">Готово к запуску</p>
+      <small>MidiGen © 2026 Praveen Xavier · <a href="https://creativecommons.org/licenses/by-nc/4.0/" target="_blank" rel="noopener">CC BY-NC 4.0</a> · <a href="https://huggingface.co/dennis-xavier/MidiGen" target="_blank" rel="noopener">Веса и описание модели</a></small>
+    </form>`);
+  const form = dialog.querySelector<HTMLFormElement>("form")!;
+  const button = (selector: string) => form.querySelector<HTMLButtonElement>(selector)!;
+  const generate = button("[type=submit]");
+  const cancel = button("[name=cancel]");
+  const listen = button("[name=listen]");
+  const insert = button("[name=insert]");
+  const status = form.querySelector('[role="status"]')!;
+  let events: MidiGenEvent[] = [];
+  let working = false;
+  let audition = false;
+  const controls = () => {
+    generate.disabled = working;
+    cancel.disabled = !working && !audition;
+    listen.disabled = insert.disabled = working || !events.length;
+  };
+  const stopWorker = () => {
+    midiGenWorker?.terminate();
+    midiGenWorker = undefined;
+    working = false;
+    controls();
+  };
+  dialog.addEventListener("close", () => {
+    if (working) stopWorker();
+    if (audition) {
+      stop();
+      ui();
+    }
+  }, { once: true });
+  cancel.onclick = () => {
+    if (audition && !working) {
+      stop();
+      audition = false;
+      controls();
+      ui();
+      return;
+    }
+    stopWorker();
+    status.textContent = `Остановлено · ${events.length} нот`;
+  };
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (working) return;
+    if (audition) {
+      stop();
+      audition = false;
+      ui();
+    }
+    const values = new FormData(form);
+    const settings = studioSettings(snapshot, track, program, Number(values.get("count")), Number(values.get("seed")));
+    events = [];
+    working = true;
+    status.textContent = "Запускаю MidiGen…";
+    controls();
+    try {
+      midiGenWorker ??= new Worker(new URL("./midigen/worker.ts", import.meta.url), { type: "module" });
+      midiGenWorker.onmessage = ({ data }) => {
+        if (!working) return;
+        if (data.type === "status") status.textContent = data.text;
+        if (data.type === "note") {
+          events.push(data.event);
+          status.textContent = `Генерация · ${events.length} / ${settings.count} нот`;
+        }
+        if (data.type === "done" || data.type === "error") {
+          working = false;
+          const { count, generationMs, ended } = data.stats || {};
+          const bars = count ? appendGuitar(snapshot, track, events).bars - snapshot.bars : 0;
+          const length = bars ? ` · секция +${bars} т.` : "";
+          status.textContent = data.type === "error"
+            ? data.text
+            : count
+              ? `${count} нот · ${(generationMs / 1000).toFixed(1)} с${length}`
+              : ended ? "Модель завершила мотив на первой ноте. Попробуйте другой Seed." : "Нет новых нот.";
+          controls();
+        }
+      };
+      midiGenWorker.onerror = event => {
+        stopWorker();
+        status.textContent = event.message || "Браузер остановил MidiGen.";
+      };
+      midiGenWorker.postMessage(settings);
+    } catch (error) {
+      stopWorker();
+      status.textContent = String(error);
+    }
+  };
+  listen.onclick = () => {
+    if (working || !events.length) return;
+    audition = true;
+    controls();
+    play(false, false, appendGuitar(snapshot, track, events), false).catch(tell);
+  };
+  insert.onclick = () => {
+    const index = p.sections.indexOf(source);
+    if (p !== sourceProject || index < 0 || source.locked[track] ||
+        source.bpm !== snapshot.bpm || source.meter !== snapshot.meter ||
+        JSON.stringify(source.notes[track]) !== sourceNotes) {
+      status.textContent = "Исходная партия изменилась. Откройте MidiGen заново.";
+      return;
+    }
+    if (!events.length || working) return;
+    checkpoint();
+    stop();
+    audition = false;
+    const result = appendGuitar(source, track, events);
+    source.notes[track] = result.notes[track];
+    source.bars = result.bars;
+    source.on[track] = true;
+    prepared.clear();
+    si = index;
+    changed();
+    dialog.close();
+    ui();
+  };
+}
+
 function edit() {
   let a = s();
   modal(
@@ -1329,6 +1477,7 @@ async function action(str: string) {
     return;
   }
   if (a === "empty") return songDialog(true);
+  if (a === "midigen") return openMidiGen(i);
   if (
     [
       "inherit",
@@ -1973,6 +2122,39 @@ document.addEventListener("touchend", (e) => {
     moved(dragging, +col.id.slice(3));
   dragging = -1;
 });
+async function registerUpdates() {
+  const service = navigator.serviceWorker;
+  let previous = service.controller;
+  let refreshing = false;
+  service.addEventListener("controllerchange", () => {
+    const upgraded = previous && service.controller && previous !== service.controller;
+    previous = service.controller;
+    if (!upgraded || refreshing) return;
+    refreshing = true;
+    const reload = async () => {
+      if (playing || busy || running || dialog.open) {
+        setTimeout(() => void reload(), 1000);
+        return;
+      }
+      try {
+        await save();
+        location.reload();
+      } catch (error) {
+        refreshing = false;
+        changed();
+        tell(error);
+      }
+    };
+    void reload();
+  });
+  const registration = await service.register("./sw.js", { updateViaCache: "none" });
+  const check = () => { if (!document.hidden) void registration.update().catch(() => {}); };
+  document.addEventListener("visibilitychange", check);
+  window.addEventListener("online", check);
+  setInterval(check, 15 * 60 * 1000);
+  check();
+}
+
 async function init() {
   tell("RIFF FORGE • загрузка банка…", 30000);
   let custom = await get("bank");
@@ -1994,8 +2176,8 @@ async function init() {
   if (q) activate(q, key);
   else await demo(0);
   toast.hidden = true;
-  if (import.meta.env.PROD && "serviceWorker" in navigator)
-    navigator.serviceWorker.register("./sw.js").catch(tell);
+  if (import.meta.env.PROD && "serviceWorker" in navigator && location.protocol !== "file:")
+    registerUpdates().catch(console.error);
 }
 init().catch((e) => {
   console.error(e);

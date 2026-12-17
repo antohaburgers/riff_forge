@@ -7,6 +7,8 @@ export type Backend = "auto" | "wasm" | "webgpu";
 export type Settings = {
   prompt: Event[];
   base: string;
+  graphs?: string[];
+  guitarProgram?: number;
   count: number;
   temperature: number;
   topP: number;
@@ -43,20 +45,45 @@ async function weightBytes(status: (text: string) => void) {
   status("Скачиваю исходные веса MidiGen · 209 МБ");
   const response = await fetch(WEIGHTS);
   if (!response.ok) throw Error(`Загрузка весов: HTTP ${response.status}`);
-  const bytes = await response.arrayBuffer();
-  if (bytes.byteLength !== SIZE) throw Error("Получен неполный файл весов MidiGen.");
+  const bytes = new ArrayBuffer(SIZE);
+  const target = new Uint8Array(bytes);
+  const reader = response.body?.getReader();
+  let received = 0;
+  let lastReport = 0;
+  if (reader) {
+    try {
+      for (;;) {
+        const result = await reader.read();
+        if (result.done) break;
+        if (received + result.value.length > SIZE) throw Error("Некорректный размер весов.");
+        target.set(result.value, received);
+        received += result.value.length;
+        if (performance.now() - lastReport >= 200) {
+          status(`Скачиваю MidiGen · ${Math.floor(received / 1000000)} / 209 МБ`);
+          lastReport = performance.now();
+        }
+      }
+    } finally {
+      await reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
+  } else {
+    const buffer = await response.arrayBuffer();
+    received = buffer.byteLength;
+    if (received === SIZE) target.set(new Uint8Array(buffer));
+  }
+  if (received !== SIZE) throw Error("Получен неполный файл весов MidiGen.");
   const saved = await cache?.put(WEIGHTS, new Response(bytes)).then(() => true, () => false) ?? false;
   return { bytes, saved };
 }
 
-async function load(request: Backend, base: string, status: (text: string) => void) {
+async function load(request: Backend, graphUrls: string[], status: (text: string) => void) {
   if (loaded && (request === "auto" || loaded.backend === request)) return loaded;
   if (loaded) {
     await loaded.decoder.release();
     await loaded.heads.release();
     loaded = undefined;
   }
-  const graphUrls = ["decoder.onnx", "heads.onnx"].map(name => new URL(name, base).href);
   const { bytes, saved } = await weightBytes(status);
   const externalData = [{ path: "model.safetensors", data: bytes }];
   const gpu = (navigator as Navigator & { gpu?: unknown }).gpu;
@@ -130,7 +157,8 @@ export async function generate(
 ) {
   const loadStart = performance.now();
   const reused = loaded && (settings.backend === "auto" || loaded.backend === settings.backend);
-  const model = await load(settings.backend, settings.base, status);
+  const graphs = settings.graphs ?? ["decoder.onnx", "heads.onnx"].map(name => new URL(name, settings.base).href);
+  const model = await load(settings.backend, graphs, status);
   const loadMs = reused ? 0 : performance.now() - loadStart;
   const start = performance.now();
   const pick = sampler(settings.seed, settings.temperature, settings.topP);
@@ -165,6 +193,10 @@ export async function generate(
       const selectedFields = [0, 0, 0, 0];
       const event: Event = [0, 0, 0, 0, 0];
       for (let field = 0; field < fields.length; field++) {
+        if (settings.guitarProgram !== undefined && (field === 1 || field === 2)) {
+          event[field] = selectedFields[field] = field === 1 ? 0 : settings.guitarProgram;
+          continue;
+        }
         const chosen = integers(selectedFields, [1, 1, 4]);
         try {
           const name = fields[field];

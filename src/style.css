@@ -671,3 +671,12 @@ nav .labBtn {
   }
 }
 header.title,header.title .row {flex-wrap:wrap} #live {color:var(--g)}
+
+.app-version {
+  white-space: nowrap;
+  opacity: .7;
+  font-variant-numeric: tabular-nums;
+}
+.midigen-form { padding: 0 0 1rem; }
+.midigen-form [role="status"] { overflow-wrap: anywhere; }
+.midigen-form a { color: inherit; }
