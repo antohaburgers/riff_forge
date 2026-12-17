@@ -194,3 +194,54 @@ const [withKit] = await ask({ list: [structuredClone(single)], ids: [3] });
 assert.deepEqual(withKit.notes[0], single.notes[0]);
 assert(withKit.notes[3].length > 0);
 console.log("Empty project, sparse PCM, single guitar, drum addition OK");
+import data from "../src/knowledge-data.ts";
+import {
+  harmonyBook,
+  modalTriad,
+  answer,
+  performance,
+  approach,
+} from "../src/knowledge.ts";
+assert.equal(
+  data.transitions.flat().reduce((x, y) => x + y),
+  422,
+);
+assert.equal(data.major.length + data.minor.length, 88);
+assert.equal(Object.values(data.grooves).flat().length, 87);
+assert.deepEqual(modalTriad(60, [62, 63, 65, 66, 68]), [60, 63, 66]);
+assert.equal(approach(40, 36, [36, 38, 40, 41], false), 38);
+assert.deepEqual(
+  answer(0, 1920, [60, 62, 64, 65, 67, 69]).map((x) => x.d),
+  data.pools[0].map((d) => 120 * d),
+);
+const catalogueSong = arrange("Folk Metal", 154, 150, 15486);
+const chorus = catalogueSong.filter((s) => s.kind === "Chorus");
+assert.deepEqual(chorus[0].chords, chorus[1].chords);
+const expected = harmonyBook(false, 15486 + 3 * 733, true);
+assert.deepEqual(chorus[0].chords.slice(0, 3), expected.slice(0, 3));
+const rows = structuredClone(data.transitions);
+const before = Array.from({ length: 64 }, (_, i) =>
+  harmonyBook(false, i, true).join(""),
+);
+data.transitions.forEach((row) => row.fill(0));
+assert(before.some((v, i) => harmonyBook(false, i, true).join("") !== v));
+data.transitions = rows;
+for (let kit = 0; kit < 9; kit++) {
+  const part = section("Progressive Rock", 1212);
+  part.mode[3] = kit;
+  part.params[3][10] = 0;
+  const hits = performance(part, 0, [], false);
+  assert(hits.length);
+  if (kit === 8) assert(hits.some((h) => h.n === 51 && h.v === 90));
+  const [result] = await ask({ list: [part], ids: [3] });
+  for (const { step, n } of hits)
+    assert(result.notes[3].some((x) => x.t === step * 120 && x.n === n));
+  assert(
+    result.notes[3].every(
+      (n) => n.t >= 0 && n.d >= 1 && n.t + n.d <= ticks(part),
+    ),
+  );
+}
+console.log(
+  "ChoCo weighting, progressions, MIDI pools, groove hits in worker, EAR, modal triads OK",
+);

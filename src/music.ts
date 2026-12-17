@@ -1,3 +1,10 @@
+import {
+  harmonyBook,
+  modalTriad,
+  approach,
+  answer,
+  performance,
+} from "./knowledge.ts";
 import { theme, roots, kicks } from "./catalog.ts";
 import { harmonize, phrase } from "./theory.ts";
 import { audition, contour, rhythm, follow, type Cell } from "./phrases.ts";
@@ -458,7 +465,10 @@ export function generate(s: Section, i: number, sy: Syllable[] = []) {
       i === 4
         ? harmonize(
             Array.from({ length: s.bars }, (_, b) =>
-              [0, 2, 4].map((d) => pitch(at(s, b) + d)),
+              modalTriad(
+                pitch(at(s, b)),
+                Array.from({ length: 12 }, (_, d) => pitch(at(s, b) + d + 1)),
+              ),
             ),
           )
         : [];
@@ -517,7 +527,30 @@ export function generate(s: Section, i: number, sy: Syllable[] = []) {
             if (!fill || t < start + len - 480)
               add(t, 36, 95, (t - start) % 480 < 25 ? 116 : 101);
           }
+        const groove = s.meter === "4/4" && kit !== 9;
+        if (groove) {
+          for (const h of performance(s, b, acc, fill)) {
+            const offset = clamp(h.step * 120 + h.lag * human, 0, len - 12);
+            add(start + offset, h.n, 100, h.v);
+          }
+        }
         for (let u = 0, j = 0; u < len; u += 120, j++) {
+          if (groove) {
+            if (fill && j >= 12) continue;
+            if (
+              kit === 1 ||
+              (kit === 2 && j % 2 === 0) ||
+              (kit === 4 && j % 4 === 0)
+            )
+              add(start + u, 36, 95, j % 4 ? 99 : 117);
+            if (
+              (kit === 2 && j % 2 === 1) ||
+              (kit === 4 && j % 4 === 2) ||
+              ([3, 6].includes(kit) && j === 8)
+            )
+              add(start + u, 38, 120, 115);
+            continue;
+          }
           let t = start + u,
             lock = acc.some((x) => Math.abs(t - x.t) < 26 && x.v > 83);
           if (fill && len - u <= 480 && kit !== 9) {
@@ -569,6 +602,7 @@ export function generate(s: Section, i: number, sy: Syllable[] = []) {
         }
       }
       if (i === 2) {
+        const first = out.length;
         let source = m === 2 ? drums.filter(local) : acc;
         if (source.length && [0, 2, 4].includes(m))
           for (let x of source) {
@@ -616,6 +650,22 @@ export function generate(s: Section, i: number, sy: Syllable[] = []) {
               101,
             );
           }
+        if (
+          !last &&
+          out.length > first + 1 &&
+          ([3, 4, 5, 6].includes(m) ||
+            (m === 0 && /Progressive|Folk/.test(s.style) && fill))
+        ) {
+          const endNote = out.at(-1);
+          const next = pitch(at(s, b + 1));
+          if (endNote.t >= start + len - 480 && c !== at(s, b + 1))
+            endNote.n = approach(
+              next < 35 ? next : next - 12,
+              out.at(-2).n,
+              Array.from({ length: 40 }, (_, k) => pitch(k - 22)),
+              m === 6,
+            );
+        }
       }
       if (i === 4) {
         const busy = foreground || acc.length > len / 150;
@@ -689,22 +739,28 @@ export function generate(s: Section, i: number, sy: Syllable[] = []) {
         );
         const cell = theme(s.blend || s.style, s.themeSeed ?? s.seed);
         const events =
-          !fast && m !== 4 && b % 4 !== 3
-            ? cell.rhythm
-                .slice(0, b % 4 === 1 ? 3 : undefined)
-                .map(({ step, dur }, j) => ({
-                  t: Math.round((step * len) / 16),
-                  d: Math.round((dur * len) / 16),
-                  n: line[j],
-                }))
-            : phrase(
-                s.blend && b % 2 ? s.blend : s.style,
-                s.seed + s.rev[i],
-                b,
+          !fast && m !== 4 && b % 4 === 1 && len >= 960
+            ? answer(
+                (s.themeSeed ?? s.seed) + s.rev[i] + Math.floor(b / 8),
                 len,
-                unit,
                 line,
-              );
+              )
+            : !fast && m !== 4 && b % 4 !== 3
+              ? cell.rhythm
+                  .slice(0, b % 4 === 1 ? 3 : undefined)
+                  .map(({ step, dur }, j) => ({
+                    t: Math.round((step * len) / 16),
+                    d: Math.round((dur * len) / 16),
+                    n: line[j],
+                  }))
+              : phrase(
+                  s.blend && b % 2 ? s.blend : s.style,
+                  s.seed + s.rev[i],
+                  b,
+                  len,
+                  unit,
+                  line,
+                );
         if (last) {
           const endAt = Math.floor(len / 2);
           while (events.length && events.at(-1).t >= endAt) events.pop();
@@ -876,6 +932,22 @@ export function arrange(
       /Folk|Power|Progressive|Symphonic|Melodic|Heavy/.test(style + blend)
     )
       s.chords = roots(scale, s.kind.toLowerCase(), blend || style);
+    if (
+      [2, 4].includes(k) ||
+      (k === 3 &&
+        /Heavy|Folk|Symphonic|Power|Melodic|Progressive/.test(style + blend))
+    ) {
+      const motif = harmonyBook(
+        scale === "Major",
+        seed + k * 733,
+        (style + blend).includes("Folk"),
+      );
+      s.chords = Array.from(
+        { length: s.bars },
+        (_, b) => motif[b % motif.length],
+      );
+      if (k === 2) s.chords[s.bars - 1] = 4;
+    }
     if (k === 8 || k === 6 || k === 3) {
       const base = s.chords;
       s.chords = Array.from(
