@@ -22,6 +22,14 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Convert pinned MidiGen weights for CPU INT8
+        run: |
+          python -m pip install onnx==1.20.1 onnxruntime==1.24.3
+          curl --fail --location --retry 3 https://huggingface.co/dennis-xavier/MidiGen/resolve/de59341699a682b22bd15de100b825b97ce9382d/model.safetensors -o /tmp/midigen.safetensors
+          python scripts/midigen/quantize.py /tmp/midigen.safetensors public/assets
       - run: npm ci && npm run build && npm test
       - uses: actions/configure-pages@v5
         with:

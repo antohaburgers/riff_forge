@@ -3,7 +3,7 @@ import wasmUrl from "onnxruntime-web/ort-wasm-simd-threaded.jsep.wasm?url";
 import moduleUrl from "onnxruntime-web/ort-wasm-simd-threaded.jsep.mjs?url";
 import { sampler, type Event } from "./events";
 
-export type Backend = "auto" | "wasm" | "webgpu";
+export type Backend = "auto" | "wasm" | "webgpu" | "int8";
 export type Settings = {
   prompt: Event[];
   base: string;
@@ -30,7 +30,7 @@ ort.env.wasm.wasmPaths = {
 let loaded: {
   decoder: ort.InferenceSession;
   heads: ort.InferenceSession;
-  backend: "webgpu" | "wasm";
+  backend: Exclude<Backend, "auto">;
   cached: boolean;
 } | undefined;
 
@@ -45,35 +45,34 @@ async function weightBytes(status: (text: string) => void) {
   status("Скачиваю исходные веса MidiGen · 209 МБ");
   const response = await fetch(WEIGHTS);
   if (!response.ok) throw Error(`Загрузка весов: HTTP ${response.status}`);
-  const bytes = new ArrayBuffer(SIZE);
-  const target = new Uint8Array(bytes);
-  const reader = response.body?.getReader();
   let received = 0;
   let lastReport = 0;
-  if (reader) {
-    try {
-      for (;;) {
-        const result = await reader.read();
-        if (result.done) break;
-        if (received + result.value.length > SIZE) throw Error("Некорректный размер весов.");
-        target.set(result.value, received);
-        received += result.value.length;
-        if (performance.now() - lastReport >= 200) {
-          status(`Скачиваю MidiGen · ${Math.floor(received / 1000000)} / 209 МБ`);
-          lastReport = performance.now();
-        }
+  const body = response.body?.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      received += chunk.length;
+      if (received > SIZE) throw Error("Некорректный размер весов.");
+      if (performance.now() - lastReport >= 200) {
+        status(`Скачиваю MidiGen · ${Math.floor(received / 1000000)} / 209 МБ`);
+        lastReport = performance.now();
       }
-    } finally {
-      await reader.cancel().catch(() => {});
-      reader.releaseLock();
-    }
-  } else {
-    const buffer = await response.arrayBuffer();
-    received = buffer.byteLength;
-    if (received === SIZE) target.set(new Uint8Array(buffer));
+      controller.enqueue(chunk);
+    },
+    flush() {
+      if (received !== SIZE) throw Error("Получен неполный файл весов MidiGen.");
+    },
+  }));
+  let incoming = body ? new Response(body) : response;
+  let saved = false;
+  if (cache && body) {
+    await cache.put(WEIGHTS, incoming);
+    incoming = (await cache.match(WEIGHTS))!;
+    saved = true;
   }
-  if (received !== SIZE) throw Error("Получен неполный файл весов MidiGen.");
-  const saved = await cache?.put(WEIGHTS, new Response(bytes)).then(() => true, () => false) ?? false;
+  const bytes = await incoming.arrayBuffer();
+  if (bytes.byteLength !== SIZE) {
+    if (saved) await cache?.delete(WEIGHTS);
+    throw Error("Получен неполный файл весов MidiGen.");
+  }
   return { bytes, saved };
 }
 
@@ -84,28 +83,33 @@ async function load(request: Backend, graphUrls: string[], status: (text: string
     await loaded.heads.release();
     loaded = undefined;
   }
-  const { bytes, saved } = await weightBytes(status);
-  const externalData = [{ path: "model.safetensors", data: bytes }];
-  const gpu = (navigator as Navigator & { gpu?: unknown }).gpu;
-  const candidates = request === "auto" ? (gpu ? ["webgpu", "wasm"] : ["wasm"]) : [request];
-  if (request === "webgpu" && !gpu) throw Error("WebGPU недоступен в этом браузере.");
-  for (const backend of candidates as ("webgpu" | "wasm")[]) {
+  let weights: Awaited<ReturnType<typeof weightBytes>> | undefined;
+  const gpu = (navigator as Navigator & { gpu?: { requestAdapter(): Promise<unknown> } }).gpu;
+  const adapter = request !== "wasm" && request !== "int8" ? await gpu?.requestAdapter().catch(() => null) : null;
+  const candidates: Exclude<Backend, "auto">[] = request === "auto" ? (adapter ? ["webgpu", "int8"] : ["int8"]) : [request];
+  if (request === "webgpu" && !adapter) throw Error("WebGPU недоступен в этом браузере.");
+  for (const backend of candidates) {
     status(`Инициализирую модель · ${backend.toUpperCase()}`);
     let decoder: ort.InferenceSession | undefined;
     try {
-      decoder = await ort.InferenceSession.create(graphUrls[0], {
+      const compact = backend === "int8";
+      if (compact) weights = undefined;
+      else weights ??= await weightBytes(status);
+      const externalData = weights ? [{ path: "model.safetensors", data: weights.bytes }] : undefined;
+      const compactGraph = (name: string) => new URL(`../assets/midigen-v3-${name}-int8.onnx`, new URL(graphUrls[0]).pathname.includes("/midigen/") ? new URL("../", graphUrls[0]).href : graphUrls[0]).href;
+      decoder = await ort.InferenceSession.create(compact ? compactGraph("decoder") : graphUrls[0], {
         externalData, executionProviders: backend === "webgpu" ? ["webgpu", "wasm"] : ["wasm"],
       });
       if (backend === "webgpu") await checkWebGpu(decoder);
-      const heads = await ort.InferenceSession.create(graphUrls[1], {
+      const heads = await ort.InferenceSession.create(compact ? compactGraph("heads") : graphUrls[1], {
         externalData, executionProviders: ["wasm"],
       });
-      loaded = { decoder, heads, backend, cached: saved };
+      loaded = { decoder, heads, backend, cached: compact || Boolean(weights?.saved) };
       return loaded;
     } catch (error) {
       await decoder?.release();
       if (backend === candidates.at(-1)) throw error;
-      status("WebGPU не загрузился, пробую WASM");
+      status(`WebGPU: ${String(error)}. Пробую CPU INT8.`);
     }
   }
   throw Error("Нет доступного движка ONNX.");

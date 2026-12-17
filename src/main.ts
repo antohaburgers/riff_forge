@@ -1,3 +1,5 @@
+import { analyzePhrase, fitIdea, develop } from "./composer";
+import type { Backend } from "./midigen/inference";
 import { appendGuitar, studioSettings } from "./midigen/studio";
 import type { Event as MidiGenEvent } from "./midigen/events";
 declare const __RIFF_VERSION__: string;
@@ -619,7 +621,7 @@ function deadline<T>(task: Promise<T>, ms: number, message: string) {
     );
   });
 }
-async function play(voice = false, infinite = false, audition?: Section, repeatAudition = labLoop) {
+async function play(voice = false, infinite = false, audition?: Section, repeatAudition = labLoop, auditionProgram?: number) {
   let offset = voice || audition ? 0 : paused;
   stop();
   let run = token;
@@ -664,7 +666,7 @@ async function play(voice = false, infinite = false, audition?: Section, repeatA
     while (run === token) {
       const initial = versions(a).slice();
       let pcm = await deadline(
-        prepareAudio(a),
+        auditionProgram === undefined ? prepareAudio(a) : job({ s: a, mix: p.mix.map((m,i) => i === 0 ? { ...m, program: auditionProgram } : m), sparse: true }),
         30000,
         "Синтез не ответил за 30 с. Откройте студию заново.",
       );
@@ -1087,7 +1089,7 @@ function ui() {
   if ($("#roll")) scroll = $("#roll").scrollLeft;
   let a = s(),
     top = $("article")?.scrollTop || 0;
-  let nav = `<nav><strong>${icon("AudioLines")}RIFF <em>FORGE</em></strong><small class="app-version">${appVersion}</small>${btn("labEnter", "", "RIFF LAB", tab === 4 ? "chosen" : "labBtn")}${labels.map((v, j) => btn("tab:" + j, "", v, tab === j ? "chosen" : "")).join("")}<span></span>${tab === 4 ? btn("tab:0", "X") : btn("projects", "FolderOpen") + btn("save", "Save") + btn("export", "Download")}</nav>`;
+  let nav = `<nav><strong>${icon("AudioLines")}RIFF <em>FORGE</em></strong><small class="app-version">${appVersion}</small>${btn("idea","Sparkles","IDEAS") + btn("arranger","Layers","ARRANGER") + btn("engine","Settings2","AI ENGINE")}${btn("labEnter", "", "RIFF LAB", tab === 4 ? "chosen" : "labBtn")}${labels.map((v, j) => btn("tab:" + j, "", v, tab === j ? "chosen" : "")).join("")}<span></span>${tab === 4 ? btn("tab:0", "X") : btn("projects", "FolderOpen") + btn("save", "Save") + btn("export", "Download")}</nav>`;
   if (tab === 4) {
     main.innerHTML = nav + "<article>" + labView();
     draw();
@@ -1098,7 +1100,7 @@ function ui() {
   main.innerHTML =
     nav +
     `
-<article><header class="title"><div class="row">${btn("projects", "Disc3", esc(p.name), "name")}${btn("undo", "Undo2") + btn("redo", "Redo2")}</div><div class="row">${btn("jam", "Jam", jam ? "Save jam" : "Jam", jam ? "active" : "") + btn("empty", "", "Empty Project") + btn("song", "Sparkles", "Generate Song", "primary")}</div></header>
+<article><header class="title"><div class="row">${btn("projects", "Disc3", esc(p.name), "name")}${btn("undo", "Undo2") + btn("redo", "Redo2")}</div><div class="row">${btn("jam", "Jam", jam ? "Save jam" : "Jam", jam ? "active" : "") + btn("empty", "", "Empty Project") + btn("idea", "Sparkles", "Новая идея", "primary")}</div></header>
 <div class="bar row">${select(
       "section",
       si,
@@ -1132,6 +1134,210 @@ async function regen(ids: number[], vary = true, mutate = false) {
 const entry = (f: string, v: string) =>
   `<input data-f="${f}" value="${esc(v)}">`;
 let midiGenWorker: Worker | undefined;
+
+type Idea = { title: string; phrase: Section; program: number; source: "MidiGen" | "Arranger" | "MIDI" };
+let selectedBackend: Backend = "auto";
+let lastEngineReport = "Генерация ещё не запускалась.";
+
+function terminateMidiGen() {
+  midiGenWorker?.terminate();
+  midiGenWorker = undefined;
+}
+
+async function storeIdea(idea: Idea) {
+  const ideas = await get<Idea[]>("composer-ideas") ?? [];
+  await set("composer-ideas", [idea, ...ideas].slice(0, 100));
+  tell("Идея сохранена");
+}
+
+function acceptIdea(idea: Idea, newProject: boolean) {
+  const phrase = structuredClone(idea.phrase);
+  const dna = analyzePhrase(phrase.notes[0], phrase.meter);
+  const target = newProject ? project(idea.title) : p;
+  if (!newProject && target.mix[0].program !== idea.program)
+    throw Error("Для другого инструмента откройте идею в новом проекте.");
+  if (!newProject) checkpoint();
+  target.mix[0].program = idea.program;
+  if (newProject) target.empty = true;
+  target.globals.musicalDna = JSON.stringify({ theme: idea.title, ...dna });
+  phrase.overrides ??= {};
+  target.sections.splice(newProject ? 0 : si + 1, 0, phrase);
+  dialog.close();
+  if (newProject) activate(target);
+  else {
+    si++;
+    changed();
+    ui();
+  }
+  queueMicrotask(() => { if (!dialog.open) arrangerDialog(); });
+}
+
+function ideaDialog() {
+  terminateMidiGen();
+  modal("Новая музыкальная идея", `<form class="midigen-form">
+    <div class="grid">
+      <label>Инструмент <select name="program">${[[30,"Электрогитара"],[27,"Чистая гитара"],[25,"Акустическая гитара"],[34,"Бас"],[0,"Фортепиано"],[81,"Синтезатор"],[19,"Орган"],[48,"Струнные"]].map(([id,name]) => `<option value="${id}">${name}</option>`).join("")}</select></label>
+      <label>BPM <input type="number" name="tempo" value="120" min="40" max="300" required></label>
+      <label>Размер <select name="meter">${meters.map(m => `<option>${m}</option>`).join("")}</select></label>
+      <label>Тональность <select name="key"><option value="-1">Авто</option>${keys.map((key,i) => `<option value="${i}">${key}</option>`).join("")}</select></label>
+      <label>Жанр аранжировки <select name="style">${Object.keys(styles).map(style => `<option>${esc(style)}</option>`).join("")}</select></label>
+      <label>Такты <select name="bars">${[1,2,4,8,16].map(n => `<option ${n===4?"selected":""}>${n}</option>`).join("")}</select></label>
+      <label>Повторы <select name="repeats">${[1,2,4,8].map(n => `<option ${n===4?"selected":""}>${n}</option>`).join("")}</select></label>
+      <label>Плотность <select name="density"><option value="5">Редко</option><option value="8" selected>Средне</option><option value="12">Плотно</option></select></label>
+      <label>Характер вариаций <select name="temperature"><option value=".75">Сдержанный</option><option value="1" selected>Обычный</option><option value="1.2">Свободный</option></select></label>
+      <label>Варианты <select name="history" disabled></select></label>
+    </div>
+    <div class="row wrap"><button type="submit">Новая идея</button>
+    <button type="button" name="variation">Вариация</button><button type="button" name="continue">Продолжить</button>
+    <button type="button" name="stop">Stop</button><button type="button" name="listen">Прослушать</button>
+    <button type="button" name="loop">Зациклить</button><button type="button" name="accept">Принять в новый проект</button>
+    <button type="button" name="append">Вставить после секции</button><button type="button" name="save">В библиотеку</button></div>
+    <button type="button" name="importIdea">Импорт MIDI как идеи</button><p role="status">Жанр управляет аранжировкой. Первая фраза создаётся MidiGen.</p>
+    <small>MidiGen © 2026 Praveen Xavier · <a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC 4.0</a></small></form>`);
+  const form = dialog.querySelector<HTMLFormElement>("form")!;
+  const status = form.querySelector('[role="status"]')!;
+  const history = form.elements.namedItem("history") as HTMLSelectElement;
+  const btn = (name: string) => form.elements.namedItem(name) as HTMLButtonElement;
+  const variants: Idea[] = [];
+  const current = () => variants[Number(history.value)];
+  let working = false;
+  const controls = () => {
+    history.disabled = working || !variants.length;
+    form.querySelector<HTMLButtonElement>("[type=submit]")!.disabled = working;
+    for (const name of ["listen","loop","accept","append","save","variation","continue"])
+      btn(name).disabled = working || !current();
+  };
+  function launch(mode: "new" | "variation" | "continue") {
+    if (working || !form.reportValidity()) return;
+    stop();
+    const values = new FormData(form);
+    const n = (key: string) => Number(values.get(key));
+    const seed = random() >>> 0;
+    const program = mode === "new" ? n("program") : current().program;
+    const base = section(String(values.get("style")), seed, "Intro");
+    base.bpm = n("tempo");
+    base.meter = String(values.get("meter"));
+    base.bars = n("bars");
+    base.key = Math.max(0, n("key"));
+    const previous = current()?.phrase;
+    if (mode !== "new" && previous) base.notes[0] = previous.notes[0].slice(-32);
+    else base.notes[0] = [{ t:0, d:120, n:(program === 34 ? 36 : 48) + base.key, v:82, a:"normal", i:0 }];
+    const settings = studioSettings(base, 0, program, Math.min(128, base.bars * n("density")), seed);
+    settings.backend = selectedBackend;
+    settings.temperature = n("temperature");
+    if (mode === "variation") settings.prompt = settings.prompt.slice(0, 8);
+    const notes: MidiGenEvent[] = [];
+    working = true;
+    controls();
+    status.textContent = "Запускаю MidiGen…";
+    try {
+      midiGenWorker ??= new Worker(new URL("./midigen/worker.ts", import.meta.url), { type: "module" });
+      midiGenWorker.onmessage = ({ data }) => {
+        if (data.type === "status") status.textContent = data.text;
+        if (data.type === "note") {
+          notes.push(data.event);
+          status.textContent = `MidiGen · ${notes.length} / ${settings.count}`;
+        }
+        if (data.type === "done" || data.type === "error") {
+          working = false;
+          try {
+            if (data.type === "error") throw Error(data.text);
+            const stats = data.stats;
+            lastEngineReport = `${stats.backend} · запуск ${(stats.loadMs/1000).toFixed(2)} с · фраза ${(stats.generationMs/1000).toFixed(2)} с · ${(stats.count*1000/Math.max(1,stats.generationMs)).toFixed(1)} событий/с`;
+            if (!notes.length) throw Error("Модель завершила фразу без новых нот.");
+            const phrase = fitIdea(base, notes, n("repeats"));
+            if (n("key") < 0) {
+              const [{ key, scale }] = analyzePhrase(phrase.notes[0], phrase.meter).hypotheses;
+              phrase.key = key;
+              phrase.scale = scale;
+            }
+            const title = `Идея ${variants.length + 1}`;
+            variants.push({ title, phrase, program, source: "MidiGen" });
+            history.add(new Option(title, String(variants.length - 1), true, true));
+            status.textContent = `${title} · ${phrase.bars} т. · ${lastEngineReport}`;
+          } catch (error) { lastEngineReport = status.textContent = String(error); }
+          controls();
+        }
+      };
+      midiGenWorker.onerror = error => {
+        terminateMidiGen();
+        working = false;
+        lastEngineReport = status.textContent = error.message || "Процесс MidiGen остановлен браузером";
+        controls();
+      };
+      midiGenWorker.postMessage(settings);
+    } catch (error) {
+      working = false;
+      lastEngineReport = status.textContent = String(error);
+      controls();
+    }
+  }
+  form.onsubmit = e => { e.preventDefault(); launch("new"); };
+  btn("variation").onclick = () => launch("variation");
+  btn("continue").onclick = () => launch("continue");
+  btn("stop").onclick = () => { terminateMidiGen(); stop(); working = false; controls(); status.textContent = "Остановлено"; };
+  btn("listen").onclick = () => playIdea(current(), false);
+  btn("loop").onclick = () => playIdea(current(), true);
+  btn("accept").onclick = () => { try { acceptIdea(current(), true); } catch(e) { tell(e); } };
+  btn("append").onclick = () => { try { acceptIdea(current(), false); } catch(e) { tell(e); } };
+  btn("importIdea").onclick = () => {
+    if (working) return;
+    const picker = document.createElement("input");
+    picker.type = "file";
+    picker.accept = ".mid,.midi";
+    picker.onchange = async () => {
+      try {
+        const file = picker.files?.[0];
+        if (!file || working || !form.isConnected || !dialog.open) return;
+        const [phrase] = readMidi(await file.arrayBuffer());
+        phrase.on.fill(false);
+        phrase.on[0] = phrase.locked[0] = true;
+        const title = file.name;
+        variants.push({title,phrase,program:Number(new FormData(form).get("program")),source:"MIDI"});
+        history.add(new Option(title,String(variants.length-1),true,true));
+        status.textContent = "Импортирована первая секция MIDI";
+        controls();
+      } catch(error) { status.textContent = String(error); }
+    };
+    picker.click();
+  };
+  btn("save").onclick = () => void storeIdea(current()).catch(tell);
+  const close = () => { terminateMidiGen(); stop(); ui(); };
+  form.closest("dialog")!.addEventListener("close", close, { once: true });
+  controls();
+}
+
+function playIdea(idea: Idea, loop: boolean) {
+  play(false, false, idea.phrase, loop, idea.program).catch(tell);
+}
+
+async function libraryDialog() {
+  const ideas = await get<Idea[]>("composer-ideas") ?? [];
+  modal("Библиотека идей", ideas.length ? ideas.map((idea,i) => `<p>${esc(idea.title)} · ${idea.phrase.bars} т. · ${esc(idea.source)} ${btn("ideaLoad:"+i,"Plus","В новый проект")}</p>`).join("") : "<p>Сохранённых идей пока нет.</p>");
+}
+
+function arrangerDialog() {
+  const dna = analyzePhrase(s().notes[0], s().meter);
+  modal("ARRANGER", `<p>${dna.hypotheses.map(h => esc(keys[h.key] + " " + h.scale)).join(" / ")} · ${dna.density.toFixed(1)} нот/такт</p>
+    <div class="row wrap">${btn("accompany:2","Music","Добавить бас") + btn("accompany:3","Drum","Добавить ударные") + btn("accompany:9","Layers","Добавить группу") + btn("accompany:1","Guitar","Вторая гитара") + btn("accompany:4","Piano","Клавишные") + btn("accompany:5","Music","Соло") + btn("develop","ArrowRight","Развить композицию")}</div>`);
+}
+
+let proposals: ReturnType<typeof develop> = [];
+let proposalSource: Section | undefined;
+function developmentDialog() {
+  if (!s().notes[0].length) throw Error("Сначала примите музыкальную идею.");
+  proposalSource = s();
+  proposals = develop(s());
+  modal("Развить композицию", proposals.map((v,i) => `<h3>${v.label} · ${v.section.bars} т.</h3><p>${v.detail}</p><div class="row wrap">${btn("proposalPlay:"+i,"Play","Прослушать") + btn("proposalInsert:"+i,"Plus","Вставить") + btn("proposalSave:"+i,"Heart","Сохранить")}</div>`).join(""));
+}
+
+function engineDialog() {
+  modal("AI ENGINE", `<label>Режим <select id="engine-mode"><option value="auto">Auto · GPU FP32 → CPU INT8</option><option value="webgpu">GPU FP32 · гибрид</option><option value="int8">CPU INT8</option><option value="wasm">CPU FP32</option></select></label><p role="status">${esc(lastEngineReport)}</p>
+    <div class="row wrap">${btn("engineCheck","Settings2","Проверить GPU") + btn("engineTest","Play","Тест генерации") + btn("engineUnload","X","Выгрузить") + btn("engineClear","Trash2","Очистить кеш модели")}</div>`);
+  const mode = dialog.querySelector<HTMLSelectElement>("#engine-mode")!;
+  mode.value = selectedBackend;
+  mode.onchange = () => { selectedBackend = mode.value as Backend; void set("midigen-backend",selectedBackend).catch(tell); };
+}
 
 function openMidiGen(track: number) {
   const source = s();
@@ -1206,6 +1412,7 @@ function openMidiGen(track: number) {
     }
     const values = new FormData(form);
     const settings = studioSettings(snapshot, track, program, Number(values.get("count")), Number(values.get("seed")));
+    settings.backend = selectedBackend;
     events = [];
     working = true;
     status.textContent = "Запускаю MidiGen…";
@@ -1288,7 +1495,7 @@ async function projects() {
       btn("new", "Plus", "Новый") +
       btn("copy", "Copy", "Копия") +
       btn("import", "FolderOpen", "JSON / MIDI") +
-      btn("collection", "Heart", "Риффы") +
+      btn("collection", "Heart", "Риффы") + btn("ideaLibrary","Heart","Библиотека идей") + btn("song","Sparkles","Generate Song") +
       "</div><h3>На устройстве</h3>" +
       (
         await Promise.all(
@@ -1474,6 +1681,82 @@ async function action(str: string) {
   if (a === "whole" || a === "local") {
     whole = a === "whole";
     ui();
+    return;
+  }
+  if (a === "idea") return ideaDialog();
+  if (a === "ideaLibrary") return libraryDialog();
+  if (a === "ideaLoad") {
+    const idea = (await get<Idea[]>("composer-ideas"))?.[i];
+    if (idea) acceptIdea(idea, true);
+    return;
+  }
+  if (a === "arranger") return arrangerDialog();
+  if (a === "develop") return developmentDialog();
+  if (a === "engine") return engineDialog();
+  if (a === "engineTest") { dialog.close(); return ideaDialog(); }
+  if (a === "engineUnload") {
+    terminateMidiGen();
+    lastEngineReport = "Модель выгружена";
+    dialog.querySelector('[role="status"]')!.textContent = lastEngineReport;
+    return;
+  }
+  if (a === "engineClear") {
+    terminateMidiGen();
+    await caches.delete("midigen-weights-v1");
+    for (const name of (await caches.keys()).filter(n => n.startsWith("riff-forge-"))) {
+      const cache = await caches.open(name);
+      for (const request of await cache.keys())
+        if (new URL(request.url).pathname.includes("midigen-v3-")) await cache.delete(request);
+    }
+    dialog.querySelector('[role="status"]')!.textContent = "Кеш весов очищен";
+    return;
+  }
+  if (a === "engineCheck") {
+    const output = dialog.querySelector('[role="status"]')!;
+    try {
+      const gpu = (navigator as any).gpu;
+      const adapter = await gpu?.requestAdapter();
+      if (!adapter) throw Error("GPUAdapter недоступен");
+      const device = await adapter.requestDevice();
+      try {
+        output.textContent = `GPUDevice доступен · shader-f16: ${adapter.features.has("shader-f16") ? "да" : "нет"} · maxBufferSize: ${device.limits.maxBufferSize} байт. Для проверки модели запустите генерацию.`;
+      } finally { device.destroy(); }
+    } catch(error) { output.textContent = String(error); }
+    return;
+  }
+  if (a === "accompany") {
+    if (!z.notes[0].length) throw Error("Сначала добавьте музыкальную основу.");
+    const ids = (i === 9 ? [3,2,1,4] : [i]).filter(track => !z.locked[track]);
+    if (!ids.length) return;
+    const next = structuredClone(z);
+    const dna = analyzePhrase(next.notes[0], next.meter);
+    const scale = [...scales[next.scale]].map(n => parseInt(n,16));
+    next.chords = dna.roots.map(root => {
+      if (root === null) return 0;
+      const interval = (root - next.key + 12) % 12;
+      return scale.reduce((best, value, index) => Math.abs(value-interval) < Math.abs(scale[best]-interval) ? index : best,0);
+    });
+    if (!next.chords.length) next.chords = [0];
+    for (const track of ids) { next.on[track] = true; next.rev[track]++; }
+    const [result] = await job({ list: [next], ids });
+    checkpoint();
+    stop();
+    p.sections[si] = result;
+    changed(); ui();
+    return;
+  }
+  if (a.startsWith("proposal")) {
+    const candidate = proposals[i];
+    if (!candidate) return;
+    if (a === "proposalPlay") { void play(false,false,candidate.section,false).catch(tell); return; }
+    if (a === "proposalSave") return storeIdea({title:candidate.label, phrase:candidate.section, program:p.mix[0].program,source:"Arranger"});
+    const sourceIndex = p.sections.indexOf(proposalSource);
+    if (sourceIndex < 0) throw Error("Исходная секция изменилась.");
+    checkpoint();
+    stop();
+    p.sections.splice(sourceIndex + 1,0,structuredClone(candidate.section));
+    si = sourceIndex + 1;
+    changed(); ui();
     return;
   }
   if (a === "empty") return songDialog(true);
@@ -2163,6 +2446,7 @@ async function init() {
   } catch {
     bank = await job({ base });
   }
+  selectedBackend = await get<Backend>("midigen-backend") ?? "auto";
   pins = (await get("labPins")) || [];
   let prefs = await get("labRatings");
   if (prefs) {
